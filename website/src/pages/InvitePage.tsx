@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react';
+import { APP_STORE_URL } from '../data/websiteContent';
 
 export function InvitePage() {
   const { nick, code } = useMemo(() => {
@@ -72,10 +73,18 @@ export function InvitePage() {
             Otwórz Iron Routine (Dodaj znajomego)
           </a>
           <a
+            href={APP_STORE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 py-3 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/20"
+          >
+            Pobierz z Apple App Store (iOS)
+          </a>
+          <a
             href="/instalacja"
             className="block w-full rounded-xl border border-zinc-800 bg-zinc-900/70 py-3 text-xs font-bold text-zinc-300 transition hover:bg-zinc-900"
           >
-            Nie masz jeszcze aplikacji? Pobierz tutaj
+            Inne opcje pobierania (Android / Dev)
           </a>
         </div>
       </div>

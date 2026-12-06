@@ -1,6 +1,7 @@
 export const GITHUB_REPO = 'https://github.com/matiqueue/iron-routine';
 export const CONTRIBUTOR_URL = 'https://github.com/matiqueue';
 export const BUY_ME_COFFEE_URL = 'https://matiqueue-portfolio.vercel.app';
+export const APP_STORE_URL = 'https://apps.apple.com/app/id6837838394';
 export const APK_DOWNLOAD_URL =
   'https://github.com/matiqueue/iron-routine/releases/latest/download/IronRoutine.apk';
 export const RELEASES_URL = 'https://github.com/matiqueue/iron-routine/releases';
@@ -31,7 +32,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { path: '/', label: 'Przegląd', pageTitle: 'Iron Routine v3.2.0 | Monochromatyczny Dziennik Treningowy' },
   { path: '/funkcje', label: 'Funkcje i UI', pageTitle: 'Funkcje i Interfejs | Iron Routine' },
   { path: '/analityka', label: 'Analityka 1RM', pageTitle: 'Analityka 1RM i Zdrowie | Iron Routine' },
-  { path: '/instalacja', label: 'Instalacja', pageTitle: 'Instalacja iOS i Android | Iron Routine' },
+  { path: '/instalacja', label: 'Pobierz', pageTitle: 'Pobierz Iron Routine (App Store, Google Play i Dev) | Iron Routine' },
 ] as const;
 
 export interface SplinePointData {
@@ -65,10 +66,10 @@ export const PILLAR_LINKS = [
   },
   {
     route: '/instalacja' as AppRoute,
-    kicker: '03 / WDROŻENIE NA TELEFON',
-    title: 'Sideload .APK lub bezpośredni build Xcode na iPhone',
-    desc: 'Pełny poradnik włączenia Trybu Dewelopera na iOS, konfiguracji darmowego Apple ID Personal Team i szybkiego startu z terminala.',
-    cta: 'Otwórz poradnik',
+    kicker: '03 / POBIERANIE I WDROŻENIE',
+    title: 'Oficjalnie z App Store lub jako Dev (Xcode / GitHub .APK)',
+    desc: 'Pobierz Iron Routine jednym kliknięciem z Apple App Store (Google Play wkrótce) albo skorzystaj z trybu deweloperskiego z kodem źródłowym Xcode i paczką .APK z GitHub Releases.',
+    cta: 'Otwórz pobieranie',
   },
 ] as const;
 

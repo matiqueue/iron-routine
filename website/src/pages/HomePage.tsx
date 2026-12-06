@@ -11,7 +11,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
-  APK_DOWNLOAD_URL,
+  APP_STORE_URL,
   APP_VERSION,
   BUY_ME_COFFEE_URL,
   CONTRIBUTOR_URL,
@@ -136,22 +136,21 @@ export function HomePage() {
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <a
-                  href={APK_DOWNLOAD_URL}
+                  href={APP_STORE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex h-12 items-center gap-2.5 rounded-2xl bg-white px-6 text-sm font-bold tracking-tight text-black transition-all hover:bg-zinc-200 active:scale-[0.98]"
                 >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>Pobierz APK (Android)</span>
+                  <Apple className="h-4 w-4" aria-hidden="true" />
+                  <span>Pobierz z App Store</span>
                 </a>
 
                 <RouteLink
                   to="/instalacja"
-                  platform="ios"
                   className="inline-flex h-12 items-center gap-2.5 rounded-2xl border border-zinc-700 bg-surface/90 px-6 text-sm font-semibold text-white transition-all hover:border-white hover:bg-elevated active:scale-[0.98]"
                 >
-                  <Apple className="h-4 w-4" aria-hidden="true" />
-                  <span>Poradnik iPhone (Xcode)</span>
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>Android / Wersja Dev</span>
                   <ArrowRight className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                 </RouteLink>
               </div>
