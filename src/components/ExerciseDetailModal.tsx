@@ -11,6 +11,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { Exercise } from '../types/workout';
 import { resolveExerciseMuscles } from '../data/muscleMap';
 import { resolveCanonicalExerciseId } from '../data/exerciseLibrary';
+import { estimateExerciseCalories } from '../utils/exerciseCalories';
 import { getFavoriteExerciseIds, toggleFavoriteExercise } from '../services/storage';
 import { BottomSheetScrollView, InteractiveBottomSheet } from './InteractiveBottomSheet';
 import { ExercisePreviewImage } from './ExercisePreviewImage';
@@ -43,6 +44,7 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
   const anatomy = resolveExerciseMuscles(exercise);
   const cid = resolveCanonicalExerciseId(exercise.id, exercise.name);
   const isFav = favoriteIds.includes(exercise.id) || favoriteIds.includes(cid);
+  const kcalEst = estimateExerciseCalories(exercise);
 
   const handleToggleFavorite = async () => {
     const next = await toggleFavoriteExercise(exercise);
@@ -121,6 +123,11 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
             <View style={styles.statBox}>
               <Text style={[styles.statLabel, { color: theme.textMuted }]}>{t('rest').toUpperCase()}</Text>
               <Text style={[styles.statVal, { color: theme.text }]}>{exercise.rest}s</Text>
+            </View>
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <View style={styles.statBox}>
+              <Text style={[styles.statLabel, { color: theme.textMuted }]}>{t('kcalBurnLabel')}</Text>
+              <Text style={[styles.statVal, { color: '#F59E0B' }]}>±{kcalEst.totalKcal}</Text>
             </View>
           </View>
 

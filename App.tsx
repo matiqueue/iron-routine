@@ -22,6 +22,7 @@ import {
   SetEntry,
   SocialHubData,
   UserProfile,
+  WorkoutHistoryEntry,
   WorkoutPlan,
 } from './src/types/workout';
 import {
@@ -35,6 +36,7 @@ import {
   loadDayProgress,
   loadWeekProgressMap,
   markWorkoutCompleted,
+  markWorkoutHistoryHealthExported,
   markWorkoutStarted,
   registerCloudAutoSyncTrigger,
   resetDayProgress,
@@ -44,7 +46,13 @@ import {
 } from './src/services/storage';
 import { pullIfCloudNewer, scheduleAutoCloudSync } from './src/services/cloudSync';
 import { getAppSettings, updateAppSettings } from './src/services/settings';
-import { fetchTodayHealthSummary, requestHealthPermissions } from './src/services/health';
+import {
+  fetchTodayHealthSummary,
+  recordWorkoutCaloriesToHealth,
+  requestHealthPermissions,
+} from './src/services/health';
+import { estimateWorkoutCalories } from './src/utils/exerciseCalories';
+import { getLocalDateKey } from './src/utils/localDate';
 import { syncWorkoutScheduleWithDevice } from './src/services/calendarSync';
 import { parseVoiceDeepLink } from './src/services/voiceCommands';
 import { triggerNotificationHaptic, triggerSelectionHaptic } from './src/services/haptics';
@@ -121,7 +129,8 @@ function MainApp() {
   const [unreadSocialCount, setUnreadSocialCount] = useState(0);
   const [pendingCheerBursts, setPendingCheerBursts] = useState<PendingCheerBurst[]>([]);
   const [pendingInviteNick, setPendingInviteNick] = useState<{
-    nick: string;
+    nick?: string;
+    code?: string;
     seq: number;
   } | null>(null);
   const [pendingChatFriend, setPendingChatFriend] = useState<{
@@ -151,7 +160,7 @@ function MainApp() {
   const [isHealthLoading, setIsHealthLoading] = useState(false);
 
   // Today / Sequence Queue / Active Workout Progress Data
-  const [todayDayId] = useState<string>(getTodayDayId());
+  const [todayDayId, setTodayDayId] = useState<string>(getTodayDayId());
   const [selectedTodayDayId, setSelectedTodayDayId] = useState<string>(getTodayDayId());
   const [weekProgressMap, setWeekProgressMap] = useState<Record<string, DayProgress>>({});
   const [suggestedWorkout, setSuggestedWorkout] = useState<SuggestedWorkoutResolution>(() => ({
@@ -159,6 +168,7 @@ function MainApp() {
     reason: 'scheduled_today',
   }));
   const [dayProgress, setDayProgress] = useState<DayProgress>({ sets: {} });
+  const [workoutHistory, setWorkoutHistory] = useState<WorkoutHistoryEntry[]>([]);
   const [streak, setStreak] = useState<number>(0);
   const [launchOverlayInfo, setLaunchOverlayInfo] = useState<{
     workoutName: string;
@@ -185,6 +195,7 @@ function MainApp() {
   const [summaryTotalSets, setSummaryTotalSets] = useState(0);
   const [summaryDurationMinutes, setSummaryDurationMinutes] = useState<number | undefined>(undefined);
   const [summaryVolumeKg, setSummaryVolumeKg] = useState<number | undefined>(undefined);
+  const [summaryCaloriesBurned, setSummaryCaloriesBurned] = useState<number | undefined>(undefined);
   const [summaryNewPRs, setSummaryNewPRs] = useState<NewPRHighlight[]>([]);
 
   const refreshHealthIfEnabled = useCallback(async () => {
@@ -304,6 +315,21 @@ function MainApp() {
       }
     };
 
+    const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      const data: any = notification?.request?.content?.data;
+      // Only fetch social hub for remote/chat/cheer notifications, not local rest timers or supplements
+      if (data?.type && data.type !== 'chat_message' && data.type !== 'cheer') {
+        return;
+      }
+      fetchSocialHub()
+        .then((res) => {
+          if (res.ok && res.hub) {
+            applySocialHubUpdate(res.hub);
+          }
+        })
+        .catch(() => {});
+    });
+
     const responseSubscription = Notifications.addNotificationResponseReceivedListener((response) => {
       routeChatNotification(response);
     });
@@ -316,6 +342,8 @@ function MainApp() {
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       setIsAppForeground(nextState === 'active');
       if (nextState === 'active') {
+        const freshDayId = getTodayDayId();
+        setTodayDayId((prev) => (prev === freshDayId ? prev : freshDayId));
         refreshHealthIfEnabled();
         if (!isActiveWorkoutRef.current) {
           cancelRestFinishedNotification();
@@ -343,6 +371,7 @@ function MainApp() {
     });
 
     return () => {
+      receivedSubscription.remove();
       responseSubscription.remove();
       appStateSub.remove();
     };
@@ -358,7 +387,7 @@ function MainApp() {
   // Background social poll ONLY when outside FriendsTab (FriendsTab manages its own poll while active)
   useEffect(() => {
     if (!activeProfile?.cloudUserId || !isAppForeground || activeTab === 'friends') return;
-    const pollMs = isActiveWorkout ? 45000 : 30000;
+    const pollMs = isActiveWorkout ? 15000 : 12000;
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
       fetchSocialHub()
@@ -397,6 +426,7 @@ function MainApp() {
 
       setProfilePlans(plans);
       setActivePlan(ap);
+      setWorkoutHistory(history);
       setStreak(curStreak);
       setWeekProgressMap(weekMap);
       setSuggestedWorkout(suggestion);
@@ -500,6 +530,7 @@ function MainApp() {
     const suggestion = resolveSuggestedWorkoutDay(resolvedDays, history, weekMap, todayDayId);
     setProfilePlans(plans);
     setActivePlan(ap);
+    setWorkoutHistory(history);
     setWeekProgressMap(weekMap);
     setSuggestedWorkout(suggestion);
     setSelectedTodayDayId(suggestion.dayId);
@@ -508,7 +539,7 @@ function MainApp() {
     if (ap) {
       getAppSettings()
         .then((s) => {
-          if (s.calendarSyncEnabled || s.remindersSyncEnabled) {
+          if (s.calendarSyncEnabled) {
             return syncWorkoutScheduleWithDevice(ap, s);
           }
           return null;
@@ -842,6 +873,7 @@ function MainApp() {
       getWorkoutHistory(activeProfile.id),
     ]);
     const suggestion = resolveSuggestedWorkoutDay(planDays, history, weekMap, todayDayId);
+    setWorkoutHistory(history);
     setWeekProgressMap(weekMap);
     setSuggestedWorkout(suggestion);
     const nextSelected = preferredDayId || suggestion.dayId;
@@ -896,6 +928,7 @@ function MainApp() {
     }
 
     let totalVolumeKg = summary?.totalVolumeKg || 0;
+    let caloriesBurned = summary?.caloriesBurned || 0;
     let newPRs: NewPRHighlight[] = [];
 
     if (activeProfile) {
@@ -910,12 +943,40 @@ function MainApp() {
           planId: activePlan?.id,
           planName: activePlan?.name,
           durationMinutes: summary?.durationMinutes,
+          caloriesBurned: summary?.caloriesBurned,
+          bodyWeightKg: activeProfile.weight,
           exercises,
           setsMap: dayProgress.sets,
         }
       );
       totalVolumeKg = completedMeta.totalVolumeKg || totalVolumeKg;
+      caloriesBurned = completedMeta.caloriesBurned || caloriesBurned;
       newPRs = completedMeta.newPRs || [];
+
+      if (caloriesBurned > 0) {
+        const endDate = new Date(completedMeta.completedAt);
+        const startMs = completedMeta.startedAt
+          ? new Date(completedMeta.startedAt).getTime()
+          : endDate.getTime() - (summary?.durationMinutes || 45) * 60 * 1000;
+        const startDate = new Date(isNaN(startMs) ? endDate.getTime() - 45 * 60 * 1000 : startMs);
+        getAppSettings()
+          .then(async (s) => {
+            if (!s.healthSyncEnabled) return;
+            const exported = await recordWorkoutCaloriesToHealth({
+              workoutName: workoutDayPlan.name,
+              caloriesBurned,
+              startDate,
+              endDate,
+            });
+            if (exported) {
+              await markWorkoutHistoryHealthExported(activeProfile.id, completedMeta.completedAt);
+              const updatedHist = await getWorkoutHistory(activeProfile.id);
+              setWorkoutHistory(updatedHist);
+              await refreshHealthIfEnabled();
+            }
+          })
+          .catch(() => {});
+      }
 
       const [curStreak, updatedPRs] = await Promise.all([
         getWorkoutStreak(activeProfile.id),
@@ -937,6 +998,7 @@ function MainApp() {
     setSummaryTotalSets(total);
     setSummaryDurationMinutes(summary?.durationMinutes);
     setSummaryVolumeKg(totalVolumeKg);
+    setSummaryCaloriesBurned(caloriesBurned > 0 ? caloriesBurned : undefined);
     setSummaryNewPRs(newPRs);
     setShowSummaryModal(true);
 
@@ -952,6 +1014,38 @@ function MainApp() {
     () => profilePlans.flatMap((p) => p.days.flatMap((d) => d.exercises || [])),
     [profilePlans]
   );
+
+  const { todayWorkoutCalories, unexportedTodayWorkoutCalories } = useMemo(() => {
+    const todayStr = getLocalDateKey();
+    const todayEntries = workoutHistory.filter((h) => h.date === todayStr);
+    let totalKcal = 0;
+    let unexportedKcal = 0;
+    const completedDayIds = new Set<string>();
+    for (const h of todayEntries) {
+      completedDayIds.add(h.dayId);
+      const k = Math.round(h.caloriesBurned || 0);
+      totalKcal += k;
+      if (!h.healthExported) {
+        unexportedKcal += k;
+      }
+    }
+    // Include calories burned so far during any in-progress session today (not yet finished/exported)
+    const liveProgress = weekProgressMap[selectedTodayDayId] || dayProgress;
+    if (!completedDayIds.has(selectedTodayDayId) && liveProgress?.sets) {
+      const liveEx = currentPlan?.exercises || [];
+      const inProgressKcal = estimateWorkoutCalories({
+        exercises: liveEx,
+        setsMap: liveProgress.sets,
+        bodyWeightKg: activeProfile?.weight,
+      });
+      totalKcal += inProgressKcal;
+      unexportedKcal += inProgressKcal;
+    }
+    return {
+      todayWorkoutCalories: totalKcal,
+      unexportedTodayWorkoutCalories: unexportedKcal,
+    };
+  }, [workoutHistory, weekProgressMap, selectedTodayDayId, dayProgress, currentPlan, activeProfile?.weight]);
 
   const incomingUrl = Linking.useLinkingURL();
   const lastHandledUrlRef = useRef<string | null>(null);
@@ -989,7 +1083,7 @@ function MainApp() {
       handleSwitchTab('friends');
     } else if (cmd.type === 'add_friend') {
       exitWorkoutForRoute();
-      setPendingInviteNick({ nick: cmd.nickname || '', seq: Date.now() });
+      setPendingInviteNick({ nick: cmd.nickname || '', code: cmd.inviteCode, seq: Date.now() });
       handleSwitchTab('friends');
     } else if (cmd.type === 'open_settings') {
       exitWorkoutForRoute();
@@ -1002,7 +1096,6 @@ function MainApp() {
         .then(async (s) => {
           const updated = await updateAppSettings({
             calendarSyncEnabled: true,
-            remindersSyncEnabled: true,
           });
           const res = await syncWorkoutScheduleWithDevice(activePlan, updated || s);
           if (res.ok) {
@@ -1010,7 +1103,6 @@ function MainApp() {
               t('calendarSyncedSuccessTitle'),
               t('calendarSyncedSuccessBody', {
                 events: res.eventsCreated,
-                reminders: res.remindersCreated,
               })
             );
           }
@@ -1067,6 +1159,22 @@ function MainApp() {
               onFinished={() => setLaunchOverlayInfo(null)}
             />
           )}
+          <ChatNotificationBanner
+            toast={chatToast}
+            onDismiss={() => setChatToast(null)}
+            onPress={async (fr) => {
+              setChatToast(null);
+              await handleExitWorkout();
+              setVisitedTabs((prev) => {
+                if (prev.has('friends')) return prev;
+                const next = new Set(prev);
+                next.add('friends');
+                return next;
+              });
+              setActiveTab('friends');
+              setPendingChatFriend({ friendId: fr.userId, seq: Date.now() });
+            }}
+          />
         </View>
       </TabActivityProvider>
     );
@@ -1101,6 +1209,8 @@ function MainApp() {
                   streak={streak}
                   bestPRs={bestPRs}
                   healthSummary={healthSummary}
+                  todayWorkoutCalories={todayWorkoutCalories}
+                  unexportedTodayWorkoutCalories={unexportedTodayWorkoutCalories}
                   isHealthLoading={isHealthLoading}
                   onRefreshHealth={refreshHealthIfEnabled}
                   onConnectHealth={handleConnectHealth}
@@ -1159,6 +1269,9 @@ function MainApp() {
                   onProfileUpdated={(updated) => {
                     setActiveProfile(updated);
                     setProgressRefreshKey((k) => k + 1);
+                  }}
+                  onHubUpdated={(hub) => {
+                    applySocialHubUpdate(hub, activeProfile.cloudUserId || undefined);
                   }}
                   onUnreadCountChanged={(count) => {
                     setUnreadSocialCount(count);
@@ -1271,6 +1384,7 @@ function MainApp() {
           totalSets={summaryTotalSets}
           durationMinutes={summaryDurationMinutes}
           totalVolumeKg={summaryVolumeKg}
+          caloriesBurned={summaryCaloriesBurned}
           newPRs={summaryNewPRs}
           onClose={() => setShowSummaryModal(false)}
         />

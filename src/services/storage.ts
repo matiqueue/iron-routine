@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getLocalDateKey, getLocalDateKeyOffset, parseLocalDateKey } from '../utils/localDate';
+import { estimateWorkoutCalories } from '../utils/exerciseCalories';
 import type {
   DayPlan,
   Exercise,
@@ -174,9 +175,6 @@ async function applyLocalDeviceSeedIfNeeded(): Promise<void> {
 
 // ==================== PROFILE MANAGEMENT ====================
 
-const ONE_TIME_RESET_KEY = '@iron_routine_fresh_reset_v3_0';
-let resetCheckedInMemory = false;
-
 let cloudAutoSyncTrigger: ((profileId?: string) => void) | null = null;
 
 export function registerCloudAutoSyncTrigger(fn: (profileId?: string) => void): void {
@@ -189,20 +187,8 @@ function notifyCloudAutoSync(profileId?: string): void {
   }
 }
 
-async function ensureOneTimeDeviceReset(): Promise<void> {
-  if (resetCheckedInMemory) return;
-  resetCheckedInMemory = true;
-  try {
-    const done = await AsyncStorage.getItem(ONE_TIME_RESET_KEY);
-    if (done === '1') return;
-    await AsyncStorage.clear();
-    await AsyncStorage.setItem(ONE_TIME_RESET_KEY, '1');
-  } catch {}
-}
-
 export async function getProfiles(): Promise<UserProfile[]> {
   try {
-    await ensureOneTimeDeviceReset();
     await applyLocalDeviceSeedIfNeeded();
     const raw = await AsyncStorage.getItem(STORAGE_KEYS.PROFILES);
     if (!raw) return [];
@@ -825,15 +811,24 @@ export async function markWorkoutCompleted(
     planId?: string;
     planName?: string;
     durationMinutes?: number;
+    caloriesBurned?: number;
+    healthExported?: boolean;
+    bodyWeightKg?: number;
     exercises?: Exercise[];
     setsMap?: { [exId: string]: { [setIdx: string]: SetEntry } };
   }
-): Promise<{ totalVolumeKg: number; newPRs: NewPRHighlight[] }> {
+): Promise<{
+  totalVolumeKg: number;
+  newPRs: NewPRHighlight[];
+  caloriesBurned: number;
+  startedAt?: string;
+  completedAt: string;
+}> {
   try {
     const pid = await resolveProfileId(profileId);
-    if (!pid) return { totalVolumeKg: 0, newPRs: [] };
-    const key = `${STORAGE_KEYS.WEEK_PREFIX}${pid}_${weekKey}`;
     const todayIso = new Date().toISOString();
+    if (!pid) return { totalVolumeKg: 0, newPRs: [], caloriesBurned: 0, completedAt: todayIso };
+    const key = `${STORAGE_KEYS.WEEK_PREFIX}${pid}_${weekKey}`;
     const persistedDayProgress = await enqueueStorageWrite(key, async () => {
       const raw = await AsyncStorage.getItem(key);
       const weekData = raw ? JSON.parse(raw) : {};
@@ -916,12 +911,21 @@ export async function markWorkoutCompleted(
     }
 
     totalVolumeKg = Math.round(totalVolumeKg);
+    const resolvedCalories =
+      options?.caloriesBurned !== undefined
+        ? Math.round(options.caloriesBurned)
+        : estimateWorkoutCalories({
+            exercises: options?.exercises || [],
+            setsMap: setsSource,
+            durationMinutes: options?.durationMinutes,
+            bodyWeightKg: options?.bodyWeightKg,
+          });
 
-    // Save to profile history
+    // Save to profile history (use local date key so post-midnight sessions match local day!)
     const histKey = `${STORAGE_KEYS.HISTORY_PREFIX}${pid}`;
     const historyRaw = await AsyncStorage.getItem(histKey);
     const history: WorkoutHistoryEntry[] = historyRaw ? JSON.parse(historyRaw) : [];
-    const dateStr = todayIso.split('T')[0];
+    const dateStr = getLocalDateKey(new Date(todayIso));
 
     const existingIdx = history.findIndex((h) => h.date === dateStr && h.dayId === dayId);
     const entry: WorkoutHistoryEntry = {
@@ -934,6 +938,10 @@ export async function markWorkoutCompleted(
       totalSets,
       durationMinutes: options?.durationMinutes,
       totalVolumeKg: totalVolumeKg > 0 ? totalVolumeKg : undefined,
+      startedAt: persistedDayProgress?.startedAt,
+      completedAt: todayIso,
+      caloriesBurned: resolvedCalories > 0 ? resolvedCalories : undefined,
+      healthExported: options?.healthExported || undefined,
       exerciseSets: Object.keys(exerciseSets).length > 0 ? exerciseSets : undefined,
     };
 
@@ -943,13 +951,40 @@ export async function markWorkoutCompleted(
       history.unshift(entry);
     }
 
-    await AsyncStorage.setItem(histKey, JSON.stringify(history.slice(0, 60)));
+    await AsyncStorage.setItem(histKey, JSON.stringify(history.slice(0, 2000)));
     notifyCloudAutoSync(pid);
-    return { totalVolumeKg, newPRs };
+    return {
+      totalVolumeKg,
+      newPRs,
+      caloriesBurned: resolvedCalories,
+      startedAt: persistedDayProgress?.startedAt,
+      completedAt: todayIso,
+    };
   } catch (error) {
     console.error('Error marking workout completed:', error);
-    return { totalVolumeKg: 0, newPRs: [] };
+    return {
+      totalVolumeKg: 0,
+      newPRs: [],
+      caloriesBurned: 0,
+      completedAt: new Date().toISOString(),
+    };
   }
+}
+
+export async function markWorkoutHistoryHealthExported(
+  profileId: string,
+  completedAt: string
+): Promise<void> {
+  try {
+    const histKey = `${STORAGE_KEYS.HISTORY_PREFIX}${profileId}`;
+    const historyRaw = await AsyncStorage.getItem(histKey);
+    if (!historyRaw) return;
+    const history: WorkoutHistoryEntry[] = JSON.parse(historyRaw);
+    const idx = history.findIndex((h) => h.completedAt === completedAt);
+    if (idx < 0) return;
+    history[idx] = { ...history[idx], healthExported: true };
+    await AsyncStorage.setItem(histKey, JSON.stringify(history));
+  } catch {}
 }
 
 export async function getWorkoutStreak(profileId?: string): Promise<number> {
@@ -962,28 +997,37 @@ export async function getWorkoutStreak(profileId?: string): Promise<number> {
     const history: WorkoutHistoryEntry[] = JSON.parse(raw);
     if (history.length === 0) return 0;
 
-    // Count consecutive workout days
-    const uniqueDates = Array.from(new Set(history.map((h) => h.date))).sort().reverse();
-    let streak = 0;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Count consecutive local calendar workout days (timezone-safe via parseLocalDateKey)
+    const uniqueDates = Array.from(new Set(history.map((h) => h.date)))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort()
+      .reverse();
+    if (uniqueDates.length === 0) return 0;
 
-    for (let i = 0; i < uniqueDates.length; i++) {
-      const entryDate = new Date(uniqueDates[i]);
-      entryDate.setHours(0, 0, 0, 0);
-      const diffDays = Math.floor((today.getTime() - entryDate.getTime()) / (1000 * 60 * 60 * 24));
-      
-      // If the most recent is today or yesterday, streak is active
-      if (i === 0 && diffDays > 1) {
-        return 0;
-      }
-      if (diffDays === i || diffDays === i + 1) {
+    const today = parseLocalDateKey(getLocalDateKey());
+    const firstDate = parseLocalDateKey(uniqueDates[0]);
+    const daysSinceLast = Math.round(
+      (today.getTime() - firstDate.getTime()) / (1000 * 60 * 60 * 24)
+    );
+    if (daysSinceLast > 1 || daysSinceLast < -1) {
+      return 0;
+    }
+
+    let streak = 1;
+    let prevDate = firstDate;
+    for (let i = 1; i < uniqueDates.length; i++) {
+      const entryDate = parseLocalDateKey(uniqueDates[i]);
+      const gapDays = Math.round(
+        (prevDate.getTime() - entryDate.getTime()) / (1000 * 60 * 60 * 24)
+      );
+      if (gapDays === 1) {
         streak++;
+        prevDate = entryDate;
       } else {
         break;
       }
     }
-    return Math.max(streak, 1);
+    return streak;
   } catch {
     return 0;
   }
@@ -1640,7 +1684,10 @@ export async function getFavoriteExerciseIds(): Promise<string[]> {
   }
 }
 
-export async function setFavoriteExerciseIds(ids: string[]): Promise<string[]> {
+export async function setFavoriteExerciseIds(
+  ids: string[],
+  options?: { skipCloudSync?: boolean }
+): Promise<string[]> {
   const normalized = Array.from(
     new Set(
       ids
@@ -1649,7 +1696,9 @@ export async function setFavoriteExerciseIds(ids: string[]): Promise<string[]> {
     )
   );
   await AsyncStorage.setItem(STORAGE_KEYS.FAVORITE_EXERCISES, JSON.stringify(normalized));
-  notifyCloudAutoSync();
+  if (!options?.skipCloudSync) {
+    notifyCloudAutoSync();
+  }
   return normalized;
 }
 
@@ -1812,7 +1861,8 @@ export async function exportProfileBackup(profileId?: string): Promise<ProfileBa
 
 export async function importProfileBackup(
   rawJson: string,
-  mode: 'overwrite_active' | 'create_new' = 'overwrite_active'
+  mode: 'overwrite_active' | 'create_new' = 'overwrite_active',
+  options?: { silent?: boolean }
 ): Promise<{ profile: UserProfile; plansCount: number; prsCount: number }> {
   const lang = getStoredLanguageSync();
   let payload: Partial<ProfileBackupPayload> & Partial<LocalDeviceSeedConfig>;
@@ -1833,7 +1883,6 @@ export async function importProfileBackup(
     throw new Error(translateText(lang, 'errInvalidBackupFile'));
   }
 
-  const profiles = await getProfiles();
   const active = await getActiveProfile();
 
   let targetProfile: UserProfile;
@@ -1844,6 +1893,15 @@ export async function importProfileBackup(
       gender: payload.profile.gender || active.gender || 'male',
       height: payload.profile.height ?? active.height,
       weight: payload.profile.weight ?? active.weight,
+      nickname: payload.profile.nickname ?? active.nickname,
+      nicknameUpdatedAt: payload.profile.nicknameUpdatedAt ?? active.nicknameUpdatedAt,
+      avatarColor: payload.profile.avatarColor ?? active.avatarColor,
+      avatarUrl: payload.profile.avatarUrl !== undefined ? payload.profile.avatarUrl : active.avatarUrl,
+      statusNote: payload.profile.statusNote !== undefined ? payload.profile.statusNote : active.statusNote,
+      showActivityToFriends:
+        payload.profile.showActivityToFriends !== undefined
+          ? payload.profile.showActivityToFriends
+          : active.showActivityToFriends,
       cloudUserId: payload.profile.cloudUserId ?? active.cloudUserId,
       cloudProvider: payload.profile.cloudProvider ?? active.cloudProvider,
       cloudEmail: payload.profile.cloudEmail ?? active.cloudEmail,
@@ -1874,7 +1932,9 @@ export async function importProfileBackup(
   await AsyncStorage.setItem(`${STORAGE_KEYS.ACTIVE_PLAN_PREFIX}${pid}`, nextPlanId);
 
   if (payload.settings) {
-    await updateAppSettings(payload.settings);
+    // Strip device-local EventKit IDs so restoring backup on a new phone never carries stale calendar IDs
+    const { calendarSyncedIds: _ignoredCalIds, ...portableSettings } = payload.settings as any;
+    await updateAppSettings(portableSettings);
   }
 
   if (Array.isArray(payload.customExercises) && payload.customExercises.length > 0) {
@@ -1889,7 +1949,7 @@ export async function importProfileBackup(
   }
 
   if (Array.isArray(payload.favoriteExerciseIds)) {
-    await setFavoriteExerciseIds(payload.favoriteExerciseIds);
+    await setFavoriteExerciseIds(payload.favoriteExerciseIds, { skipCloudSync: true });
   }
 
   // Always purge existing PRs & weekly progress keys for this profile before restoring backup
@@ -1948,7 +2008,9 @@ export async function importProfileBackup(
     0
   );
 
-  triggerNotificationHaptic('success');
+  if (!options?.silent) {
+    triggerNotificationHaptic('success');
+  }
 
   return {
     profile: targetProfile,
@@ -2017,9 +2079,7 @@ export async function importPlansFromSeedOrBackupJson(
  */
 export async function resetAllAppData(): Promise<void> {
   const allKeys = await AsyncStorage.getAllKeys();
-  const ironKeys = allKeys.filter(
-    (k) => k.startsWith('@iron_routine') && k !== ONE_TIME_RESET_KEY
-  );
+  const ironKeys = allKeys.filter((k) => k.startsWith('@iron_routine'));
   if (ironKeys.length > 0) {
     await Promise.all(ironKeys.map((k) => AsyncStorage.removeItem(k)));
   }

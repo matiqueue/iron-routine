@@ -19,7 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.1.1</string>
+	<string>3.2.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleURLTypes</key>
@@ -33,7 +33,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>7</string>
+	<string>8</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSMinimumSystemVersion</key>
@@ -55,10 +55,6 @@
 	<string>Iron Routine zapisuje Twoje terminy treningowe w Apple Calendar.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Iron Routine synchronizuje zaplanowane treningi z Apple Calendar.</string>
-	<key>NSRemindersUsageDescription</key>
-	<string>Iron Routine dodaje przypomnienia o treningach w Apple Reminders.</string>
-	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Iron Routine tworzy i aktualizuje przypomnienia treningowe w aplikacji Przypomnienia.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Iron Routine nagrywa zaszyfrowane wiadomości głosowe dla znajomych.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
@@ -74,8 +70,11 @@
 	<array>
 		<string>shortcuts</string>
 		<string>calshow</string>
-		<string>x-apple-reminderkit</string>
 		<string>alexa</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
 	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>

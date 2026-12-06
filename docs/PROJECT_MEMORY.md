@@ -2,7 +2,7 @@
 
 > **Purpose:** This document is the canonical living memory of **Iron Routine**. Every AI coding agent (ChatGPT/Codex, Claude, Gemini/Antigravity) and contributor MUST read this before making architectural decisions and MUST update it whenever product goals, features, security invariants, schemas, or store configurations change.
 >
-> **Last synchronized:** 2026-11-22 (`v3.1.1`, iOS build `7`, Android `versionCode 6`)
+> **Last synchronized:** 2026-12-06 (`v3.2.0`, iOS build `8`, Android `versionCode 7`; `v3.1.1` live `READY_FOR_SALE` on iOS App Store)
 
 ---
 
@@ -25,11 +25,11 @@
 | --- | --- | --- |
 | **Bundle ID / Android Package** | `com.matique.ironroutine` | Live Activity widget: `com.matique.ironroutine.LiveActivity` |
 | **Apple Developer Team** | `3X24W8AX3N` (Szymon Góral) | Paid Individual membership; local `Apple Distribution` cert required (see ADR #2) |
-| **App Store Connect App ID** | `6837838394` | `v3.1.1 (6)` submitted `WAITING_FOR_REVIEW`; 174 territories (CHN excluded) |
+| **App Store Connect App ID** | `6837838394` | `v3.1.1 (7)` **`READY_FOR_SALE`** (`READY_FOR_DISTRIBUTION`); 174 territories (CHN excluded) |
 | **Google Play Account** | `matiqueue@gmail.com` | Signed `.aab` via `plugins/withAndroidReleaseSigning.js` + GitHub Actions |
 | **Production Website & API** | `https://iron-routine-app.vercel.app` | Deployed automatically from GitHub `main` (`website/` root) |
 | **Legal & Support URLs** | `/privacy`, `/terms`, `/support` | Bilingual PL/EN; linked in Settings & both App Stores |
-| **Cloud Database** | Neon PostgreSQL (`@neondatabase/serverless`) | Schema managed in `website/api/_lib/db.ts` |
+| **Cloud Database** | Neon PostgreSQL (`iron-routine-prod-db`) | Versioned schema migrations (`v001`–`v003`) in `website/api/_lib/migrations.ts` + CLI `scripts/db-migrate.mjs` |
 | **Identity Provider** | Clerk + Native Apple JWKS | `website/api/cloud/auth.ts` |
 | **Local Key Vault (Mac)** | `~/Documents/Text Vaults/IronRoutine-Keys/` | Stores Android `.p12` keystore & Apple `.p8` API key (**NEVER commit to Git**) |
 
@@ -46,18 +46,19 @@
    - Exit dialog with two explicit options: **Wstrzymaj (Pause & Save progress)** vs **Skasuj postęp (Discard & Exit)**.
 3. **Plan (`src/components/PlanTab.tsx`):**
    - Multi-plan manager (`FBW`, `Upper/Lower`, `PPL`, `Split 4D`, custom), day editor, 136+ canonical exercise library (`src/data/exerciseLibrary.ts`) with start/end position swipeable visual guides (shown strictly inside exercise info modals).
-   - Daily rotating dismissible training hint card (returns next day with a fresh tip).
+   - Daily rotating dismissible training hint card (returns next day with a fresh tip) and idempotent calendar event sync (purges old Iron Routine events cleanly per sync; Reminders sync removed).
+   - Per-exercise & workout session `kcal` burn estimation (`src/utils/exerciseCalories.ts`) written to completed workout history + Apple HealthKit (`saveWorkoutSample` / `saveQuantitySample`) & Android Health Connect (`insertRecords`), with real workout start/end timestamps & duration displayed in Progress timeline.
 4. **Osiągi (`src/components/ProgressTab.tsx`):**
    - **Anatomia 2D & Rangi (`physique`):** Interactive male/female 2D silhouette (`AnimatedBodySilhouette.tsx`) across 19 muscle sub-groups, rank ladder (`F`–`S+`), fullscreen zoom explorer with smooth enter/shrink transitions, muscle-switch animations, flip lock during muscle focus, and fast rank badge details.
    - **Ćwiczenia / PR (`exercises`):** Per-exercise PR progression charts & history.
-   - **Statystyki & Dziennik (`journal`):** Atmospheric 30-day telemetry ring + tonnage, interactive tappable weight spline, past-day body weight logging + auto daily weigh-in prompt with "skip today", BMI spectrum needle bar, 7-week load chart, weekday-aligned 28-day heatmap, one-way animated daily supplement check-ins, and vertical session timeline.
-5. **Znajomi & E2EE Czat (`src/components/FriendsTab.tsx`, `FriendProfileModal.tsx`, `FriendChatModal.tsx`):**
-   - Unique `@nickname` discovery (30-day change cooldown), crew radar, avatar ring, 1v1 stat comparison, high-five streaks (without raw counter clutter), swipe-to-dismiss profile & Messenger-style swipe-right-to-exit chat.
-   - End-to-End Encrypted chat (text, images, voice notes, workout shares, rank cards, reactions, pair themes) with instant persistent local cache + silent background sync (`markRead=0` prefetch) and media stripped from AsyncStorage disk cache (prevents Android 2MB SQLite crash).
+   - **Statystyki & Dziennik (`journal`):** Atmospheric 30-day telemetry ring + tonnage, interactive tappable weight spline, past-day body weight logging + auto daily weigh-in prompt with "skip today", BMI spectrum needle bar, 7-week load chart, weekday-aligned 28-day heatmap, one-way animated daily supplement check-ins, and newest-first vertical session timeline with clock times and burned `kcal`.
+5. **Znajomi & E2EE Czat (`src/components/FriendsTab.tsx`, `FriendProfileModal.tsx`, `FriendChatModal.tsx`, `src/components/chat/*`, `src/components/friends/*`):**
+   - Unique `@nickname` discovery (30-day change cooldown), rotating **30s / 5-use QR Code & instant auto-accept invite links** (`FriendQrInviteModal`), interactive **Crew Activity Board** (`CrewActivityBoard`) with weekly pulse & category filters, animated `CrewPodiumStage`, avatar ring, open-canvas 1v1 duel/radar stats, interaction-based pair streaks (chat + reactions + cheers), swipe-to-dismiss profile & Messenger-style swipe-right-to-exit chat.
+   - End-to-End Encrypted chat (text, images, voice notes with start spring animation & emerald upload indicator, interactive workout shares & rank cards opening `SharedWorkoutPreviewModal`, outer-corner reaction pills, Messenger-style blurred swipe-down photo lightbox with reply & react, and live-preview Chat Theme & Wallpaper Studio with 10 SVG themes + bubble styles `solid`/`glass`/`neon`). Instant persistent local cache + direct APNs HTTP/2 background notifications + in-app `ChatNotificationBanner` even during active workouts.
    - In-app **Report & Block User** safety controls (`blocked_users`, `abuse_reports`).
 6. **Ustawienia (`src/screens/SettingsScreen.tsx`) & Onboarding (`src/components/OnboardingScreen.tsx`):**
    - 6-step onboarding (language, gender, name + `@nick`, body stats, supplements, plan, optional cloud sign-in).
-   - 4-tab Settings (*Profil*, *Trening*, *System*, *Dane*): native **Sign in with Apple** (iOS Face ID + Apple JWKS) & in-app **Google Sign-In** (`ASWebAuthenticationSession` / Chrome Custom Tabs), **Sign Out**, **Permanent Delete Account** (deletes PostgreSQL user, backups, friendships, chats, and Clerk user), E2EE fingerprint (`Curve25519 / NaCl`), JSON backup/import, calendar/reminders sync, and Privacy/Terms/Support links.
+   - 4-tab Settings (*Profil*, *Trening*, *System*, *Dane*): native **Sign in with Apple** (iOS Face ID + Apple JWKS) & in-app **Google Sign-In** (`ASWebAuthenticationSession` / Chrome Custom Tabs), **Sign Out**, **Permanent Delete Account** (deletes PostgreSQL user, backups, friendships, chats, and Clerk user), E2EE fingerprint (`Curve25519 / NaCl`), JSON backup/import, calendar event sync (Reminders removed), platform-specific single voice assistant card (Apple Siri on iOS, Amazon Alexa on Android), and Privacy/Terms/Support links.
    - External donation links (`Buy Me a Coffee`) are strictly hidden on `Platform.OS === 'ios'`.
 
 ---

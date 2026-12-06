@@ -13,6 +13,7 @@ interface WorkoutSummaryModalProps {
   totalSets: number;
   durationMinutes?: number;
   totalVolumeKg?: number;
+  caloriesBurned?: number;
   newPRs?: NewPRHighlight[];
   onClose: () => void;
 }
@@ -26,6 +27,7 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
   totalSets,
   durationMinutes,
   totalVolumeKg,
+  caloriesBurned,
   newPRs = EMPTY_NEW_PRS,
   onClose,
 }) => {
@@ -74,6 +76,20 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
                 {durationMinutes ? t('summaryTime') : t('summaryCompletedPct')}
               </Text>
             </View>
+
+            {caloriesBurned && caloriesBurned > 0 ? (
+              <>
+                <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
+                <View style={styles.statBox}>
+                  <Text style={[styles.statNumber, { color: '#F59E0B' }]}>
+                    {caloriesBurned}
+                  </Text>
+                  <Text style={[styles.statLabel, { color: theme.textMuted }]}>
+                    {t('summaryCaloriesLabel')}
+                  </Text>
+                </View>
+              </>
+            ) : null}
           </View>
 
           {newPRs.length > 0 && (

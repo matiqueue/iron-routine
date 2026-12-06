@@ -3667,14 +3667,29 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                     </Text>
                   ) : (
                     <View style={styles.timelineListWrap}>
-                      {(showAllJournalWorkouts
-                        ? workoutHistory.slice(-15)
-                        : workoutHistory.slice(-4)
-                      )
-                        .slice()
-                        .reverse()
+                      {workoutHistory
+                        .slice(0, showAllJournalWorkouts ? 15 : 4)
                         .map((entry, idx, arr) => {
                           const isLast = idx === arr.length - 1;
+                          const formatClock = (iso?: string) => {
+                            if (!iso) return '';
+                            const d = new Date(iso);
+                            if (isNaN(d.getTime())) return '';
+                            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                          };
+                          const startClk = formatClock(entry.startedAt);
+                          const endClk = formatClock(entry.completedAt);
+                          const timeRange =
+                            startClk && endClk && startClk !== endClk
+                              ? `${startClk}–${endClk}`
+                              : endClk || startClk;
+                          const dateStrShort = parseLocalDateKey(entry.date).toLocaleDateString(
+                            localeCode,
+                            {
+                              day: 'numeric',
+                              month: 'short',
+                            }
+                          );
                           return (
                             <View key={`${entry.date}-${idx}`} style={styles.timelineRow}>
                               {/* Left Editorial Vertical Rail + Node */}
@@ -3720,13 +3735,7 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                                       { color: theme.textMuted },
                                     ]}
                                   >
-                                    {parseLocalDateKey(entry.date).toLocaleDateString(
-                                      localeCode,
-                                      {
-                                        day: 'numeric',
-                                        month: 'short',
-                                      }
-                                    )}
+                                    {timeRange ? `${dateStrShort} · ${timeRange}` : dateStrShort}
                                   </Text>
                                 </View>
 
@@ -3784,6 +3793,24 @@ export const ProgressTab: React.FC<ProgressTabProps> = ({
                                         {entry.totalVolumeKg >= 1000
                                           ? `${(entry.totalVolumeKg / 1000).toFixed(1)} t`
                                           : `${entry.totalVolumeKg.toLocaleString(localeCode)} kg`}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {entry.caloriesBurned && entry.caloriesBurned > 0 ? (
+                                    <View
+                                      style={[
+                                        styles.timelineChip,
+                                        { backgroundColor: 'rgba(245, 158, 11, 0.12)' },
+                                      ]}
+                                    >
+                                      <Ionicons name="flame-outline" size={11} color="#F59E0B" />
+                                      <Text
+                                        style={[
+                                          styles.timelineChipText,
+                                          { color: '#F59E0B', fontWeight: '800' },
+                                        ]}
+                                      >
+                                        {entry.caloriesBurned} kcal
                                       </Text>
                                     </View>
                                   ) : null}

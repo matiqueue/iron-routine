@@ -85,6 +85,7 @@ import {
   claimNicknameInCloud,
   clearChatMemoryCaches,
   ensureE2eeKeyRegistered,
+  unregisterPushTokenInCloud,
 } from '../services/social';
 import {
   clearE2eeMemoryCaches,
@@ -303,7 +304,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           t('calendarSyncedSuccessTitle'),
           t('calendarSyncedSuccessBody', {
             events: res.eventsCreated,
-            reminders: res.remindersCreated,
           })
         );
       }
@@ -318,15 +318,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       const next = await updateAppSettings({ calendarSyncEnabled: false });
       setSettings(next);
       onSettingsUpdated?.(next);
-      if (!next.remindersSyncEnabled) {
-        await clearAllSyncedCalendarItems();
-      } else {
-        await runCalendarSync(next, false);
-      }
+      await clearAllSyncedCalendarItems();
       return;
     }
 
-    const perms = await requestCalendarAccess(settings.remindersSyncEnabled);
+    const perms = await requestCalendarAccess();
     if (!perms.calendarGranted) {
       Alert.alert(t('errorTitle'), t('calendarPermDeniedError'));
       return;
@@ -337,43 +333,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     await runCalendarSync(next, true);
   };
 
-  const handleToggleRemindersSync = async (enabled: boolean) => {
-    triggerSelectionHaptic();
-    if (!enabled) {
-      const next = await updateAppSettings({ remindersSyncEnabled: false });
-      setSettings(next);
-      onSettingsUpdated?.(next);
-      if (!next.calendarSyncEnabled) {
-        await clearAllSyncedCalendarItems();
-      } else {
-        await runCalendarSync(next, false);
-      }
-      return;
-    }
-
-    const perms = await requestCalendarAccess(true);
-    if (Platform.OS === 'ios' && !perms.remindersGranted) {
-      Alert.alert(t('errorTitle'), t('calendarPermDeniedError'));
-      return;
-    }
-    const next = await updateAppSettings({ remindersSyncEnabled: true });
-    setSettings(next);
-    onSettingsUpdated?.(next);
-    await runCalendarSync(next, true);
-  };
-
   const handleSupplementsChange = async (nextSupps: SupplementItem[]) => {
     await handlePatchSettings({ supplements: nextSupps }, true);
   };
 
-  const handleToggleGender = async (nextGender: UserGender) => {
+  const handleToggleGender = (nextGender: UserGender) => {
     if (nextGender === genderInput) return;
     triggerSelectionHaptic();
     setGenderInput(nextGender);
-    try {
-      const updated = await updateProfile(activeProfile.id, { gender: nextGender });
-      onProfileUpdated(updated);
-    } catch {}
   };
 
   const handleCloudProviderSignIn = async (provider: 'apple' | 'google') => {
@@ -688,7 +655,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const handleManualPushCloud = async () => {
     setIsBusyIO(true);
     try {
-      const pushRes = await pushProfileToCloud(activeProfile.id);
+      const pushRes = await pushProfileToCloud(activeProfile.id, { force: true });
       if (pushRes.ok) {
         await loadMeta();
         triggerNotificationHaptic('success');
@@ -717,6 +684,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           text: t('cloudSignOutBtn'),
           style: 'destructive',
           onPress: async () => {
+            await unregisterPushTokenInCloud().catch(() => {});
             await clearStoredCloudSession();
             clearChatMemoryCaches();
             clearE2eeMemoryCaches();
@@ -1556,7 +1524,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </View>
 
         {/* =========================================================
-            VOICE ASSISTANTS: APPLE SIRI (APP INTENTS) & AMAZON ALEXA
+            VOICE ASSISTANT: SIRI ON iOS, AMAZON ALEXA ON ANDROID
            ========================================================= */}
         <View style={[styles.openSection, { borderBottomColor: theme.hairline }]}>
           <View style={styles.sectionHeaderRow}>
@@ -1565,43 +1533,63 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {t('voiceEyebrow')}
               </Text>
               <Text style={[styles.sectionHeading, { color: theme.text }]}>
-                {t('voiceTitle')}
+                {Platform.OS === 'ios' ? t('voiceTitleIos') : t('voiceTitleAndroid')}
               </Text>
             </View>
-            <View style={[styles.statusBadge, { backgroundColor: 'rgba(56, 189, 248, 0.14)' }]}>
-              <Ionicons name="mic-outline" size={13} color="#38BDF8" />
-              <Text style={[styles.statusBadgeText, { color: '#38BDF8' }]}>Siri · Alexa</Text>
+            <View
+              style={[
+                styles.statusBadge,
+                {
+                  backgroundColor:
+                    Platform.OS === 'ios'
+                      ? 'rgba(56, 189, 248, 0.14)'
+                      : 'rgba(245, 158, 11, 0.14)',
+                },
+              ]}
+            >
+              <Ionicons
+                name="mic-outline"
+                size={13}
+                color={Platform.OS === 'ios' ? '#38BDF8' : '#F59E0B'}
+              />
+              <Text
+                style={[
+                  styles.statusBadgeText,
+                  { color: Platform.OS === 'ios' ? '#38BDF8' : '#F59E0B' },
+                ]}
+              >
+                {Platform.OS === 'ios' ? 'Apple Siri' : 'Amazon Alexa'}
+              </Text>
             </View>
           </View>
 
           <Text style={[styles.sectionLead, { color: theme.textSecondary }]}>
-            {t('voiceDesc')}
+            {Platform.OS === 'ios' ? t('voiceDescIos') : t('voiceDescAndroid')}
           </Text>
 
-          <View
-            style={[
-              styles.cloudAccountBar,
-              {
-                backgroundColor: theme.bgSecondary,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.border,
-                marginBottom: 12,
-                alignItems: 'flex-start',
-              },
-            ]}
-          >
-            <Ionicons name="sparkles" size={18} color="#38BDF8" style={{ marginTop: 2 }} />
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <Text style={[styles.cloudEmailTitle, { color: theme.text }]}>
-                {t('voiceSiriTitle')}
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 0 }]}>
-                {t('voiceSiriHint')}
-              </Text>
-              <Text style={[styles.rowSub, { color: '#10B981', marginTop: 2, fontWeight: '700' }]}>
-                {t('voiceSiriPhrases')}
-              </Text>
-              {Platform.OS === 'ios' && (
+          {Platform.OS === 'ios' ? (
+            <View
+              style={[
+                styles.cloudAccountBar,
+                {
+                  backgroundColor: theme.bgSecondary,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  alignItems: 'flex-start',
+                },
+              ]}
+            >
+              <Ionicons name="sparkles" size={18} color="#38BDF8" style={{ marginTop: 2 }} />
+              <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                <Text style={[styles.cloudEmailTitle, { color: theme.text }]}>
+                  {t('voiceSiriTitle')}
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 0 }]}>
+                  {t('voiceSiriHint')}
+                </Text>
+                <Text style={[styles.rowSub, { color: '#10B981', marginTop: 2, fontWeight: '700' }]}>
+                  {t('voiceSiriPhrases')}
+                </Text>
                 <View style={[styles.cloudActionsRow, { marginTop: 8 }]}>
                   <TouchableOpacity
                     style={[styles.cloudActionSecondary, { backgroundColor: theme.bg, paddingVertical: 10 }]}
@@ -1617,79 +1605,79 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     </Text>
                   </TouchableOpacity>
                 </View>
-              )}
-            </View>
-          </View>
-
-          <View
-            style={[
-              styles.cloudAccountBar,
-              {
-                backgroundColor: theme.bgSecondary,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.border,
-                alignItems: 'flex-start',
-              },
-            ]}
-          >
-            <Ionicons name="radio-outline" size={18} color="#F59E0B" style={{ marginTop: 2 }} />
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <Text style={[styles.cloudEmailTitle, { color: theme.text }]}>
-                {t('voiceAlexaTitle')}
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 0 }]}>
-                {t('voiceAlexaHint')}
-              </Text>
-              <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 6, marginBottom: 2 }]}>
-                {t('voiceAlexaEndpointLabel')}
-              </Text>
-              <Text
-                selectable
-                style={{ fontSize: 11.5, fontWeight: '800', color: '#F59E0B' }}
-              >
-                {ALEXA_ENDPOINT_URL}
-              </Text>
-              <View style={[styles.cloudActionsRow, { marginTop: 8 }]}>
-                <TouchableOpacity
-                  style={[styles.cloudActionSecondary, { backgroundColor: theme.bg, paddingVertical: 10 }]}
-                  onPress={async () => {
-                    triggerSelectionHaptic();
-                    await Share.share({
-                      title: 'Iron Routine Alexa Endpoint',
-                      message: ALEXA_ENDPOINT_URL,
-                    }).catch(() => {});
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Ionicons name="share-outline" size={14} color={theme.text} />
-                  <Text style={[styles.cloudActionSecondaryText, { color: theme.text, fontSize: 12 }]}>
-                    {t('voiceCopyEndpointBtn')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.cloudActionSecondary, { backgroundColor: theme.bg, paddingVertical: 10 }]}
-                  onPress={async () => {
-                    triggerSelectionHaptic();
-                    const modelJson = JSON.stringify(
-                      buildAlexaInteractionModelJson(savedNick || undefined),
-                      null,
-                      2
-                    );
-                    await Share.share({
-                      title: 'Iron Routine Alexa Skill Model JSON',
-                      message: modelJson,
-                    }).catch(() => {});
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Ionicons name="code-slash-outline" size={14} color={theme.text} />
-                  <Text style={[styles.cloudActionSecondaryText, { color: theme.text, fontSize: 12 }]}>
-                    {t('voiceShareSkillBtn')}
-                  </Text>
-                </TouchableOpacity>
               </View>
             </View>
-          </View>
+          ) : (
+            <View
+              style={[
+                styles.cloudAccountBar,
+                {
+                  backgroundColor: theme.bgSecondary,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                  alignItems: 'flex-start',
+                },
+              ]}
+            >
+              <Ionicons name="radio-outline" size={18} color="#F59E0B" style={{ marginTop: 2 }} />
+              <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                <Text style={[styles.cloudEmailTitle, { color: theme.text }]}>
+                  {t('voiceAlexaTitle')}
+                </Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 0 }]}>
+                  {t('voiceAlexaHint')}
+                </Text>
+                <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 6, marginBottom: 2 }]}>
+                  {t('voiceAlexaEndpointLabel')}
+                </Text>
+                <Text
+                  selectable
+                  style={{ fontSize: 11.5, fontWeight: '800', color: '#F59E0B' }}
+                >
+                  {ALEXA_ENDPOINT_URL}
+                </Text>
+                <View style={[styles.cloudActionsRow, { marginTop: 8 }]}>
+                  <TouchableOpacity
+                    style={[styles.cloudActionSecondary, { backgroundColor: theme.bg, paddingVertical: 10 }]}
+                    onPress={async () => {
+                      triggerSelectionHaptic();
+                      await Share.share({
+                        title: 'Iron Routine Alexa Endpoint',
+                        message: ALEXA_ENDPOINT_URL,
+                      }).catch(() => {});
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="share-outline" size={14} color={theme.text} />
+                    <Text style={[styles.cloudActionSecondaryText, { color: theme.text, fontSize: 12 }]}>
+                      {t('voiceCopyEndpointBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.cloudActionSecondary, { backgroundColor: theme.bg, paddingVertical: 10 }]}
+                    onPress={async () => {
+                      triggerSelectionHaptic();
+                      const modelJson = JSON.stringify(
+                        buildAlexaInteractionModelJson(savedNick || undefined),
+                        null,
+                        2
+                      );
+                      await Share.share({
+                        title: 'Iron Routine Alexa Skill Model JSON',
+                        message: modelJson,
+                      }).catch(() => {});
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="code-slash-outline" size={14} color={theme.text} />
+                    <Text style={[styles.cloudActionSecondaryText, { color: theme.text, fontSize: 12 }]}>
+                      {t('voiceShareSkillBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          )}
         </View>
           </>
         )}
@@ -1836,7 +1824,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </View>
 
         {/* =========================================================
-            CALENDAR & REMINDERS (APPLE CALENDAR / GOOGLE CALENDAR)
+            CALENDAR SYNC (APPLE CALENDAR / GOOGLE CALENDAR)
            ========================================================= */}
         <View style={[styles.openSection, { borderBottomColor: theme.hairline }]}>
           <View style={styles.sectionHeaderRow}>
@@ -1845,37 +1833,29 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {t('calendarSyncEyebrow')}
               </Text>
               <Text style={[styles.sectionHeading, { color: theme.text }]}>
-                {Platform.OS === 'ios' ? 'Apple Calendar & Reminders' : 'Google Calendar & Reminders'}
+                {Platform.OS === 'ios' ? 'Apple Calendar' : 'Google Calendar'}
               </Text>
             </View>
             <View
               style={[
                 styles.statusBadge,
                 {
-                  backgroundColor:
-                    settings.calendarSyncEnabled || settings.remindersSyncEnabled
-                      ? 'rgba(16, 185, 129, 0.14)'
-                      : theme.bgSecondary,
+                  backgroundColor: settings.calendarSyncEnabled
+                    ? 'rgba(16, 185, 129, 0.14)'
+                    : theme.bgSecondary,
                 },
               ]}
             >
               <Ionicons
                 name="calendar"
                 size={12}
-                color={
-                  settings.calendarSyncEnabled || settings.remindersSyncEnabled
-                    ? '#10B981'
-                    : theme.textMuted
-                }
+                color={settings.calendarSyncEnabled ? '#10B981' : theme.textMuted}
               />
               <Text
                 style={[
                   styles.statusBadgeText,
                   {
-                    color:
-                      settings.calendarSyncEnabled || settings.remindersSyncEnabled
-                        ? '#10B981'
-                        : theme.textMuted,
+                    color: settings.calendarSyncEnabled ? '#10B981' : theme.textMuted,
                   },
                 ]}
               >
@@ -1913,96 +1893,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             />
           </View>
 
-          <View style={[styles.openSwitchLine, { borderBottomColor: theme.hairline }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <Ionicons
-                name="checkmark-done-circle-outline"
-                size={18}
-                color={settings.remindersSyncEnabled ? '#38BDF8' : theme.text}
-              />
-              <View style={styles.switchLabelWrap}>
-                <Text style={[styles.rowTitle, { color: theme.text }]}>
-                  {t('remindersEnableSwitch')}
-                </Text>
-                <Text style={[styles.rowSub, { color: theme.textSecondary }]}>
-                  {Platform.OS === 'ios' ? 'Apple Reminders' : 'Google / System Reminders'}
-                </Text>
-              </View>
-            </View>
-            <Switch
-              value={settings.remindersSyncEnabled}
-              disabled={isSyncingCalendar}
-              onValueChange={handleToggleRemindersSync}
-              trackColor={switchTrack}
-              thumbColor={switchThumb}
-            />
-          </View>
-
-          <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 14 }]}>
-            {t('calendarWorkoutHourLabel')}
-          </Text>
-          <View style={styles.segmentRow}>
-            {[7, 9, 12, 17, 18, 20].map((hr) => {
-              const active = settings.preferredWorkoutHour === hr;
-              return (
-                <TouchableOpacity
-                  key={hr}
-                  style={[
-                    styles.segmentBtn,
-                    { backgroundColor: active ? theme.text : theme.bgSecondary },
-                  ]}
-                  onPress={async () => {
-                    triggerSelectionHaptic();
-                    const next = await updateAppSettings({
-                      preferredWorkoutHour: hr,
-                      preferredWorkoutMinute: 0,
-                    });
-                    setSettings(next);
-                    if (next.calendarSyncEnabled || next.remindersSyncEnabled) {
-                      await runCalendarSync(next, false);
-                    }
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <Text style={[styles.segmentText, { color: active ? theme.bg : theme.text }]}>
-                    {String(hr).padStart(2, '0')}:00
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <Text style={[styles.fieldLabel, { color: theme.textMuted, marginTop: 14 }]}>
-            {t('calendarDurationLabel')}
-          </Text>
-          <View style={styles.segmentRow}>
-            {[45, 60, 75, 90].map((mins) => {
-              const active = settings.workoutDurationMinutes === mins;
-              return (
-                <TouchableOpacity
-                  key={mins}
-                  style={[
-                    styles.segmentBtn,
-                    { backgroundColor: active ? theme.text : theme.bgSecondary },
-                  ]}
-                  onPress={async () => {
-                    triggerSelectionHaptic();
-                    const next = await updateAppSettings({ workoutDurationMinutes: mins });
-                    setSettings(next);
-                    if (next.calendarSyncEnabled || next.remindersSyncEnabled) {
-                      await runCalendarSync(next, false);
-                    }
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <Text style={[styles.segmentText, { color: active ? theme.bg : theme.text }]}>
-                    {mins}m
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
           <TouchableOpacity
             style={[
               styles.cloudActionPrimary,
@@ -2010,22 +1900,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             ]}
             disabled={isSyncingCalendar}
             onPress={async () => {
-              const target =
-                !settings.calendarSyncEnabled && !settings.remindersSyncEnabled
-                  ? await (async () => {
-                      const perms = await requestCalendarAccess(true);
-                      if (!perms.calendarGranted) {
-                        Alert.alert(t('errorTitle'), t('calendarPermDeniedError'));
-                        return null;
-                      }
-                      const next = await updateAppSettings({
-                        calendarSyncEnabled: true,
-                        remindersSyncEnabled: Platform.OS !== 'ios' || perms.remindersGranted,
-                      });
-                      setSettings(next);
-                      return next;
-                    })()
-                  : settings;
+              const target = !settings.calendarSyncEnabled
+                ? await (async () => {
+                    const perms = await requestCalendarAccess();
+                    if (!perms.calendarGranted) {
+                      Alert.alert(t('errorTitle'), t('calendarPermDeniedError'));
+                      return null;
+                    }
+                    const next = await updateAppSettings({
+                      calendarSyncEnabled: true,
+                    });
+                    setSettings(next);
+                    onSettingsUpdated?.(next);
+                    return next;
+                  })()
+                : settings;
               if (target) {
                 await runCalendarSync(target, true);
               }

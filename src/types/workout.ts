@@ -44,6 +44,7 @@ export interface Exercise {
   imageUrl: string;
   ab?: boolean;
   equipment?: EquipmentType;
+  kcalPerSet?: number;
   isCustom?: boolean;
 }
 
@@ -133,13 +134,11 @@ export interface AppSettings {
   supplements: SupplementItem[];
   healthSyncEnabled: boolean;
   calendarSyncEnabled: boolean;
-  remindersSyncEnabled: boolean;
-  preferredWorkoutHour: number;
-  preferredWorkoutMinute: number;
-  workoutDurationMinutes: number;
+  preferredWorkoutHour?: number;
+  preferredWorkoutMinute?: number;
+  workoutDurationMinutes?: number;
   lastCalendarSyncAt?: string;
   calendarSyncedIds?: string[];
-  reminderSyncedIds?: string[];
 }
 
 export type PlanTemplateKey = 'blank' | 'fbw3' | 'ppl' | 'upper_lower' | 'split4' | 'clone_current';
@@ -247,6 +246,16 @@ export interface FriendRequestRecord {
 
 export type SocialActivityType = 'workout' | 'pr' | 'rank' | 'cheer' | 'status';
 
+export interface SocialActivityMetadata {
+  sets?: number;
+  volumeKg?: number;
+  durationMinutes?: number;
+  caloriesBurned?: number;
+  weightKg?: number;
+  reps?: number;
+  exerciseName?: string;
+}
+
 export interface SocialActivityItem {
   id: string;
   userId: string;
@@ -258,6 +267,7 @@ export interface SocialActivityItem {
   title: string;
   subtitle?: string;
   rankTier?: RankTier;
+  metadata?: SocialActivityMetadata;
   createdAt: string;
   cheersCount: number;
   cheeredByMe?: boolean;
@@ -271,6 +281,20 @@ export type ChatMessageType =
   | 'voice'
   | 'image'
   | 'system';
+
+export interface SharedWorkoutExerciseLog {
+  id: string;
+  name: string;
+  category: MuscleCategory;
+  equipment?: EquipmentType;
+  sets: number;
+  reps: string;
+  rest: number;
+  completedSets?: number;
+  bestWeight?: number;
+  bestReps?: number;
+  setLogs?: Array<{ weight?: string; reps?: string; completed?: boolean }>;
+}
 
 export interface ChatMessagePayload {
   title?: string;
@@ -292,12 +316,34 @@ export interface ChatMessagePayload {
   actorName?: string;
   themeId?: string;
   wallpaperId?: string;
+  replyToId?: string;
+  replyToSenderId?: string;
+  replyToText?: string;
+  replyToType?: ChatMessageType;
+  workoutName?: string;
+  planName?: string;
+  workoutDate?: string;
+  durationMinutes?: number;
+  completedSets?: number;
+  totalSets?: number;
+  caloriesBurned?: number;
+  exercises?: SharedWorkoutExerciseLog[];
+  newPrs?: Array<{ exerciseId: string; exerciseName: string; weight: number; reps: number }>;
+  overallProgressPct?: number;
+  balanceScorePct?: number;
+  totalWorkouts?: number;
+  topMuscles?: FriendMuscleHighlight[];
 }
+
+export type ChatBubbleStyle = 'solid' | 'glass' | 'neon';
 
 export interface SharedChatTheme {
   themeId: string;
   wallpaperId: string;
   customUri?: string | null;
+  bubbleStyle?: ChatBubbleStyle;
+  dimOpacity?: number;
+  blurCustom?: boolean;
   updatedAt?: string;
 }
 
@@ -373,6 +419,10 @@ export interface WorkoutHistoryEntry {
   totalSets: number;
   durationMinutes?: number;
   totalVolumeKg?: number;
+  startedAt?: string;
+  completedAt?: string;
+  caloriesBurned?: number;
+  healthExported?: boolean;
   exerciseSets?: { [exerciseId: string]: number };
 }
 

@@ -3,7 +3,7 @@
     "name": "Iron Routine",
     "slug": "iron-routine",
     "scheme": "ironroutine",
-    "version": "3.1.1",
+    "version": "3.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -15,7 +15,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.matique.ironroutine",
-      "buildNumber": "7",
+      "buildNumber": "8",
       "usesAppleSignIn": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
@@ -25,10 +25,11 @@
         "NSHealthUpdateUsageDescription": "Iron Routine może zapisywać dane o treningu w Apple Health.",
         "NSCalendarsUsageDescription": "Iron Routine zapisuje Twoje terminy treningowe w Apple Calendar.",
         "NSCalendarsFullAccessUsageDescription": "Iron Routine synchronizuje zaplanowane treningi z Apple Calendar.",
-        "NSRemindersUsageDescription": "Iron Routine dodaje przypomnienia o treningach w Apple Reminders.",
-        "NSRemindersFullAccessUsageDescription": "Iron Routine tworzy i aktualizuje przypomnienia treningowe w aplikacji Przypomnienia.",
         "NSMicrophoneUsageDescription": "Iron Routine nagrywa zaszyfrowane wiadomości głosowe dla znajomych.",
         "NSPhotoLibraryUsageDescription": "Iron Routine pozwala wybrać zdjęcie profilowe, wysyłać zaszyfrowane zdjęcia na czacie oraz ustawić tło rozmowy.",
+        "UIBackgroundModes": [
+          "remote-notification"
+        ],
         "NSUserActivityTypes": [
           "INStartWorkoutIntent",
           "com.matique.ironroutine.startWorkout",
@@ -57,7 +58,7 @@
         "expo-calendar",
         {
           "calendarPermission": "Iron Routine synchronizuje zaplanowane treningi z Twoim kalendarzem.",
-          "remindersPermission": "Iron Routine tworzy przypomnienia o treningach w aplikacji Przypomnienia."
+          "remindersPermission": false
         }
       ],
       [
@@ -95,12 +96,14 @@
     ],
     "android": {
       "package": "com.matique.ironroutine",
-      "versionCode": 6,
+      "versionCode": 7,
       "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.health.READ_STEPS",
         "android.permission.health.READ_SLEEP",
         "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
+        "android.permission.health.WRITE_ACTIVE_CALORIES_BURNED",
+        "android.permission.health.WRITE_EXERCISE",
         "android.permission.health.READ_DISTANCE",
         "android.permission.READ_CALENDAR",
         "android.permission.WRITE_CALENDAR",

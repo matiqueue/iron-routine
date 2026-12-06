@@ -44,7 +44,10 @@ const SessionChecklistView: React.FC<{
   dayProgress: DayProgress;
   skippedSet: Set<string>;
   draggingId: string | null;
+  hoverDisplayIndex: number | null;
+  dragStartIndex: number | null;
   dragYAnim: Animated.Value;
+  getRowShiftAnim: (id: string) => Animated.Value;
   mode: 'start' | 'edit';
   scrollViewRef: React.RefObject<React.ComponentRef<typeof ScrollView> | null>;
   listContainerRef: React.RefObject<React.ComponentRef<typeof View> | null>;
@@ -63,7 +66,10 @@ const SessionChecklistView: React.FC<{
   dayProgress,
   skippedSet,
   draggingId,
+  hoverDisplayIndex,
+  dragStartIndex,
   dragYAnim,
+  getRowShiftAnim,
   mode,
   scrollViewRef,
   listContainerRef,
@@ -124,6 +130,16 @@ const SessionChecklistView: React.FC<{
             (s) => s?.completed
           ).length;
           const dragPan = getDragPanResponder(ex.id);
+          let displayNum = idx + 1;
+          if (draggingId && dragStartIndex !== null && hoverDisplayIndex !== null) {
+            if (isDragging) {
+              displayNum = hoverDisplayIndex + 1;
+            } else if (dragStartIndex < hoverDisplayIndex && idx > dragStartIndex && idx <= hoverDisplayIndex) {
+              displayNum = idx;
+            } else if (dragStartIndex > hoverDisplayIndex && idx >= hoverDisplayIndex && idx < dragStartIndex) {
+              displayNum = idx + 2;
+            }
+          }
 
           return (
             <Animated.View
@@ -145,10 +161,13 @@ const SessionChecklistView: React.FC<{
                   opacity: isDragging ? 0.96 : isSkipped ? 0.62 : 1,
                   zIndex: isDragging ? 99 : 1,
                   elevation: isDragging ? 10 : 0,
+                  transform: [
+                    { translateY: isDragging ? dragYAnim : getRowShiftAnim(ex.id) },
+                    ...(isDragging ? [{ scale: 1.02 }] : []),
+                  ],
                 },
                 isDragging
                   ? {
-                      transform: [{ translateY: dragYAnim }, { scale: 1.02 }],
                       shadowColor: '#000',
                       shadowOpacity: 0.28,
                       shadowRadius: 10,
@@ -181,7 +200,7 @@ const SessionChecklistView: React.FC<{
                   ]}
                 >
                   <Text style={[styles.orderBadgeText, { color: theme.textMuted }]}>
-                    {idx + 1}
+                    {displayNum}
                   </Text>
                 </View>
 
@@ -284,6 +303,8 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
   const [orderedIds, setOrderedIds] = useState<string[]>([]);
   const [skippedSet, setSkippedSet] = useState<Set<string>>(new Set());
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [hoverDisplayIndex, setHoverDisplayIndex] = useState<number | null>(null);
+  const [dragStartIndex, setDragStartIndex] = useState<number | null>(null);
 
   const prevVisibleRef = useRef(false);
   const orderedIdsRef = useRef<string[]>([]);
@@ -291,6 +312,19 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
 
   const rowHeightsRef = useRef<Record<string, number>>({});
   const dragYAnim = useRef(new Animated.Value(0)).current;
+  const rowShiftAnimsRef = useRef<Record<string, Animated.Value>>({});
+  const getRowShiftAnim = (id: string): Animated.Value => {
+    if (!rowShiftAnimsRef.current[id]) {
+      rowShiftAnimsRef.current[id] = new Animated.Value(0);
+    }
+    return rowShiftAnimsRef.current[id];
+  };
+  const resetAllRowShifts = () => {
+    Object.values(rowShiftAnimsRef.current).forEach((anim) => {
+      anim.stopAnimation();
+      anim.setValue(0);
+    });
+  };
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const listContainerRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const scrollOffsetRef = useRef(0);
@@ -302,8 +336,12 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
   const autoScrollRafRef = useRef<number | null>(null);
   const dragStateRef = useRef<{
     id: string;
-    currentIndex: number;
-    swapAccumulatedDy: number;
+    startIndex: number;
+    hoverIndex: number;
+    draggedStep: number;
+    slotTops: number[];
+    slotHeights: number[];
+    snapshotIds: string[];
     startScrollY: number;
     latestDy: number;
   } | null>(null);
@@ -324,50 +362,82 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
     };
   }, []);
 
-  const evaluateDragPosition = (st: {
-    id: string;
-    currentIndex: number;
-    swapAccumulatedDy: number;
-    startScrollY: number;
-    latestDy: number;
-  }) => {
+  const animateNeighborsForHover = (
+    st: {
+      startIndex: number;
+      hoverIndex: number;
+      draggedStep: number;
+      snapshotIds: string[];
+    }
+  ) => {
+    st.snapshotIds.forEach((rowId, i) => {
+      if (i === st.startIndex) return;
+      let target = 0;
+      if (st.startIndex < st.hoverIndex && i > st.startIndex && i <= st.hoverIndex) {
+        target = -st.draggedStep;
+      } else if (st.startIndex > st.hoverIndex && i >= st.hoverIndex && i < st.startIndex) {
+        target = st.draggedStep;
+      }
+      Animated.spring(getRowShiftAnim(rowId), {
+        toValue: target,
+        friction: 9,
+        tension: 150,
+        useNativeDriver: true,
+      }).start();
+    });
+  };
+
+  const evaluateDragPosition = (st: NonNullable<typeof dragStateRef.current>) => {
     const scrollDelta = scrollOffsetRef.current - st.startScrollY;
     const totalListDy = st.latestDy + scrollDelta;
-    let localDy = totalListDy - st.swapAccumulatedDy;
-    const list = [...orderedIdsRef.current];
-    let changed = false;
+    // Direct 1:1 tracking with zero mid-drag DOM reorder so the dragged row never jumps to prior gaps
+    dragYAnim.setValue(totalListDy);
 
-    while (localDy > 0 && st.currentIndex < list.length - 1) {
-      const nextId = list[st.currentIndex + 1];
-      const nextStep = (rowHeightsRef.current[nextId] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
-      if (localDy <= nextStep * 0.52) break;
-      list[st.currentIndex] = nextId;
-      list[st.currentIndex + 1] = st.id;
-      st.currentIndex += 1;
-      st.swapAccumulatedDy += nextStep;
-      localDy = totalListDy - st.swapAccumulatedDy;
-      changed = true;
+    const draggedStartTop = st.slotTops[st.startIndex] ?? 0;
+    const draggedHeight = st.slotHeights[st.startIndex] ?? DEFAULT_ROW_HEIGHT;
+    const draggedCenter = draggedStartTop + draggedHeight / 2 + totalListDy;
+
+    let nextHover = st.hoverIndex;
+    // Compare against displaced slot midpoints in original coordinates
+    if (nextHover < st.snapshotIds.length - 1) {
+      while (nextHover < st.snapshotIds.length - 1) {
+        const candIdx = nextHover + 1;
+        const candStep = (st.slotHeights[candIdx] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
+        const candTopBeforeShift = st.slotTops[candIdx];
+        const threshold =
+          st.startIndex <= nextHover
+            ? candTopBeforeShift - st.draggedStep + candStep * 0.45
+            : candTopBeforeShift + candStep * 0.45;
+        if (draggedCenter + draggedHeight * 0.08 > threshold) {
+          nextHover++;
+        } else {
+          break;
+        }
+      }
+    }
+    if (nextHover > 0) {
+      while (nextHover > 0) {
+        const candIdx = nextHover - 1;
+        const candHeight = st.slotHeights[candIdx] || DEFAULT_ROW_HEIGHT;
+        const candTopBeforeShift = st.slotTops[candIdx];
+        const threshold =
+          st.startIndex >= nextHover
+            ? candTopBeforeShift + st.draggedStep + candHeight * 0.55
+            : candTopBeforeShift + candHeight * 0.55;
+        if (draggedCenter - draggedHeight * 0.08 < threshold) {
+          nextHover--;
+        } else {
+          break;
+        }
+      }
     }
 
-    while (localDy < 0 && st.currentIndex > 0) {
-      const prevId = list[st.currentIndex - 1];
-      const prevStep = (rowHeightsRef.current[prevId] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
-      if (localDy >= -(prevStep * 0.52)) break;
-      list[st.currentIndex] = prevId;
-      list[st.currentIndex - 1] = st.id;
-      st.currentIndex -= 1;
-      st.swapAccumulatedDy -= prevStep;
-      localDy = totalListDy - st.swapAccumulatedDy;
-      changed = true;
-    }
-
-    if (changed) {
-      orderedIdsRef.current = list;
-      setOrderedIds(list);
+    if (nextHover !== st.hoverIndex) {
+      st.hoverIndex = nextHover;
+      setHoverDisplayIndex(nextHover);
+      animateNeighborsForHover(st);
       triggerSelectionHaptic();
     }
-
-    dragYAnim.setValue(localDy);
   };
 
   const ensureAutoScrollLoop = () => {
@@ -428,10 +498,13 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
       setSkippedSet(new Set());
     }
     setDraggingId(null);
+    setHoverDisplayIndex(null);
+    setDragStartIndex(null);
     dragStateRef.current = null;
     stopAutoScrollLoop();
     scrollOffsetRef.current = 0;
     dragYAnim.setValue(0);
+    resetAllRowShifts();
   }, [visible, exercises, initialConfig, dragYAnim]);
 
   const combinedExercises = useMemo(() => {
@@ -484,24 +557,44 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
         onMoveShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponderCapture: () => true,
         onPanResponderGrant: () => {
-          const idx = orderedIdsRef.current.indexOf(exerciseId);
+          const snapshotIds = [...orderedIdsRef.current];
+          const idx = snapshotIds.indexOf(exerciseId);
           if (idx === -1) return;
           stopAutoScrollLoop();
+          resetAllRowShifts();
           listContainerRef.current?.measureInWindow((_x, y, _w, h) => {
             if (h > 40) {
               viewportTopYRef.current = y;
               viewportHeightRef.current = h;
             }
           });
+
+          const slotTops: number[] = [];
+          const slotHeights: number[] = [];
+          let accY = 0;
+          for (const itemId of snapshotIds) {
+            const rh = rowHeightsRef.current[itemId] || DEFAULT_ROW_HEIGHT;
+            slotTops.push(accY);
+            slotHeights.push(rh);
+            accY += rh + ROW_GAP;
+          }
+          const draggedStep = (slotHeights[idx] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
+
           dragYAnim.stopAnimation();
           dragYAnim.setValue(0);
           dragStateRef.current = {
             id: exerciseId,
-            currentIndex: idx,
-            swapAccumulatedDy: 0,
+            startIndex: idx,
+            hoverIndex: idx,
+            draggedStep,
+            slotTops,
+            slotHeights,
+            snapshotIds,
             startScrollY: scrollOffsetRef.current,
             latestDy: 0,
           };
+          setDragStartIndex(idx);
+          setHoverDisplayIndex(idx);
           setDraggingId(exerciseId);
           triggerImpactHaptic('light');
         },
@@ -546,13 +639,41 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
         onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: () => {
           stopAutoScrollLoop();
+          const st = dragStateRef.current;
           dragStateRef.current = null;
+          let landingDy = 0;
+          let nextOrder: string[] | null = null;
+          if (st) {
+            if (st.hoverIndex > st.startIndex) {
+              for (let i = st.startIndex + 1; i <= st.hoverIndex; i++) {
+                landingDy += (st.slotHeights[i] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
+              }
+            } else if (st.hoverIndex < st.startIndex) {
+              for (let i = st.hoverIndex; i < st.startIndex; i++) {
+                landingDy -= (st.slotHeights[i] || DEFAULT_ROW_HEIGHT) + ROW_GAP;
+              }
+            }
+            if (st.hoverIndex !== st.startIndex) {
+              const arr = [...st.snapshotIds];
+              const [moved] = arr.splice(st.startIndex, 1);
+              arr.splice(st.hoverIndex, 0, moved);
+              nextOrder = arr;
+            }
+          }
           Animated.spring(dragYAnim, {
-            toValue: 0,
-            friction: 8,
-            tension: 120,
+            toValue: landingDy,
+            friction: 9,
+            tension: 140,
             useNativeDriver: true,
           }).start(() => {
+            dragYAnim.setValue(0);
+            resetAllRowShifts();
+            if (nextOrder) {
+              orderedIdsRef.current = nextOrder;
+              setOrderedIds(nextOrder);
+            }
+            setDragStartIndex(null);
+            setHoverDisplayIndex(null);
             setDraggingId(null);
           });
           triggerImpactHaptic('light');
@@ -561,6 +682,9 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
           stopAutoScrollLoop();
           dragStateRef.current = null;
           dragYAnim.setValue(0);
+          resetAllRowShifts();
+          setDragStartIndex(null);
+          setHoverDisplayIndex(null);
           setDraggingId(null);
         },
       });
@@ -656,7 +780,10 @@ export const SessionExercisePickerModal: React.FC<SessionExercisePickerModalProp
           dayProgress={dayProgress}
           skippedSet={skippedSet}
           draggingId={draggingId}
+          hoverDisplayIndex={hoverDisplayIndex}
+          dragStartIndex={dragStartIndex}
           dragYAnim={dragYAnim}
+          getRowShiftAnim={getRowShiftAnim}
           mode={mode}
           scrollViewRef={scrollViewRef}
           listContainerRef={listContainerRef}

@@ -9,6 +9,7 @@ import {
 } from '../types/workout';
 import { getStoredLanguageSync } from '../services/languageStore';
 import { localizeTemplateDayList } from '../i18n/templateDayLocale';
+import { computeBaseKcalPerSet } from '../utils/exerciseCalories';
 import {
   EXERCISE_MUSCLE_MAP,
   getInvolvedMuscleCategories,
@@ -106,16 +107,25 @@ function ex(
   ab?: boolean
 ): Exercise {
   const mapped = EXERCISE_MUSCLE_MAP[id];
+  const secondaryMuscles = mapped?.secondary ? mapped.secondary.map((s) => ({ ...s })) : undefined;
   return {
     id,
     name,
     category,
     primaryMuscle: mapped?.primary,
-    secondaryMuscles: mapped?.secondary ? mapped.secondary.map((s) => ({ ...s })) : undefined,
+    secondaryMuscles,
     equipment,
     sets,
     reps,
     rest,
+    kcalPerSet: computeBaseKcalPerSet({
+      category,
+      primaryMuscle: mapped?.primary,
+      secondaryMuscles,
+      equipment,
+      reps,
+      rest,
+    }),
     description,
     note,
     imageUrl: getExerciseImageUrl(id, 0),

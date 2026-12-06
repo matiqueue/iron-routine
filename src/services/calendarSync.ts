@@ -13,20 +13,15 @@ function getCalendarModule(): typeof import('expo-calendar') | null {
 export interface CalendarSyncCapabilities {
   platform: 'ios' | 'android' | 'web';
   calendarSupported: boolean;
-  remindersSupported: boolean;
   calendarGranted: boolean;
-  remindersGranted: boolean;
   targetCalendarTitle: string | null;
-  targetRemindersTitle: string | null;
   providerLabel: string;
 }
 
 export interface CalendarSyncResult {
   ok: boolean;
   eventsCreated: number;
-  remindersCreated: number;
   targetCalendarName?: string;
-  targetRemindersName?: string;
   error?: string;
 }
 
@@ -41,9 +36,25 @@ const DAY_INDEX_BY_ID: Record<string, number> = {
 };
 
 const ANDROID_REMINDER_ID_PREFIX = 'ir_workout_rem_';
+const DEFAULT_WORKOUT_HOUR = 18;
+const DEFAULT_WORKOUT_MINUTE = 0;
+
+let inFlightSync: Promise<CalendarSyncResult> | null = null;
 
 function pad2(n: number): string {
   return String(Math.max(0, Math.floor(n))).padStart(2, '0');
+}
+
+function resolveDayDurationMinutes(day: DayPlan): number {
+  const raw = String(day.time || '');
+  const match = raw.match(/\d+/);
+  if (match) {
+    const parsed = parseInt(match[0], 10);
+    if (!isNaN(parsed) && parsed >= 25 && parsed <= 180) {
+      return parsed;
+    }
+  }
+  return 60;
 }
 
 function buildUpcomingScheduleDates(
@@ -174,57 +185,20 @@ async function resolveTargetEventCalendar(Cal: typeof import('expo-calendar')) {
   }
 }
 
-async function resolveTargetRemindersList(Cal: typeof import('expo-calendar')) {
-  if (Platform.OS !== 'ios') return null;
-
-  const reminderLists = await Cal.getCalendars(Cal.EntityTypes.REMINDER);
-  const dedicated = reminderLists.find(
-    (c) => c.allowsModifications && c.title === 'Iron Routine'
-  );
-  if (dedicated) return dedicated;
-
-  const icloudList = reminderLists.find(
-    (c) =>
-      c.allowsModifications &&
-      (c.source?.type === Cal.SourceType.CALDAV ||
-        String(c.source?.name || '').toLowerCase().includes('icloud'))
-  );
-  const baseList = icloudList || reminderLists.find((c) => c.allowsModifications);
-  if (baseList?.source?.id || baseList?.sourceId) {
-    try {
-      return await Cal.createCalendar({
-        title: 'Iron Routine',
-        color: '#38BDF8',
-        entityType: Cal.EntityTypes.REMINDER,
-        sourceId: baseList.source?.id || baseList.sourceId,
-        source: baseList.source,
-      });
-    } catch {
-      return baseList;
-    }
-  }
-  return baseList || null;
-}
-
 export async function getCalendarSyncCapabilities(): Promise<CalendarSyncCapabilities> {
   const Cal = getCalendarModule();
   if (!Cal) {
     return {
       platform: 'web',
       calendarSupported: false,
-      remindersSupported: false,
       calendarGranted: false,
-      remindersGranted: false,
       targetCalendarTitle: null,
-      targetRemindersTitle: null,
       providerLabel: 'Apple / Google Calendar',
     };
   }
 
   let calendarGranted = false;
-  let remindersGranted = false;
   let targetCalendarTitle: string | null = null;
-  let targetRemindersTitle: string | null = null;
 
   try {
     const calPerm = await Cal.getCalendarPermissions(false);
@@ -235,94 +209,88 @@ export async function getCalendarSyncCapabilities(): Promise<CalendarSyncCapabil
     }
   } catch {}
 
-  if (Platform.OS === 'ios') {
+  return {
+    platform: Platform.OS === 'ios' ? 'ios' : 'android',
+    calendarSupported: true,
+    calendarGranted,
+    targetCalendarTitle,
+    providerLabel: Platform.OS === 'ios' ? 'Apple Calendar' : 'Google Calendar',
+  };
+}
+
+export async function requestCalendarAccess(): Promise<{ calendarGranted: boolean }> {
+  const Cal = getCalendarModule();
+  if (!Cal) return { calendarGranted: false };
+
+  try {
+    const res = await Cal.requestCalendarPermissions(false);
+    return { calendarGranted: res.status === 'granted' };
+  } catch {
+    return { calendarGranted: false };
+  }
+}
+
+/**
+ * Purges ALL prior Iron Routine events using `cal.listEvents(...)` rather than `ExpoCalendarEvent.get(id)`,
+ * because iOS `ExpoCalendarEvent.id` returns `EKCalendarItem.calendarItemIdentifier` while `get(id)`
+ * queries `EKEventStore.event(withIdentifier:)` and throws `EventNotFoundException`, leaving duplicates.
+ */
+async function purgeExistingIronRoutineEvents(
+  Cal: typeof import('expo-calendar') | null,
+  settings: AppSettings,
+  preferredCalId?: string
+): Promise<void> {
+  if (Cal) {
     try {
-      const remPerm = await Cal.getRemindersPermissions();
-      remindersGranted = remPerm.status === 'granted';
-      if (remindersGranted) {
-        const remList = await resolveTargetRemindersList(Cal);
-        targetRemindersTitle = remList?.title || null;
+      const scanStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const scanEnd = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+      const calendars = await Cal.getCalendars(Cal.EntityTypes.EVENT);
+      const targetCalendars = calendars.filter(
+        (c) =>
+          c.allowsModifications &&
+          (c.title === 'Iron Routine' ||
+            (preferredCalId && c.id === preferredCalId) ||
+            c.isPrimary)
+      );
+      const calsToScan =
+        targetCalendars.length > 0
+          ? targetCalendars
+          : calendars.filter((c) => c.allowsModifications);
+
+      for (const cal of calsToScan) {
+        try {
+          const events = await cal.listEvents(scanStart, scanEnd);
+          for (const ev of events) {
+            const titleStr = String(ev.title || '');
+            const notesStr = String(ev.notes || '');
+            const urlStr = String(ev.url || '');
+            const isIronRoutineEvent =
+              cal.title === 'Iron Routine' ||
+              titleStr.startsWith('Iron Routine:') ||
+              notesStr.includes('ironroutine://') ||
+              urlStr.startsWith('ironroutine://');
+            if (isIronRoutineEvent) {
+              try {
+                await ev.delete();
+              } catch {}
+            }
+          }
+        } catch {}
       }
     } catch {}
   }
 
-  return {
-    platform: Platform.OS === 'ios' ? 'ios' : 'android',
-    calendarSupported: true,
-    remindersSupported: Platform.OS === 'ios' || Platform.OS === 'android',
-    calendarGranted,
-    remindersGranted,
-    targetCalendarTitle,
-    targetRemindersTitle,
-    providerLabel:
-      Platform.OS === 'ios'
-        ? 'Apple Calendar & Reminders'
-        : 'Google Calendar & Reminders',
-  };
-}
-
-export async function requestCalendarAccess(withReminders: boolean): Promise<{
-  calendarGranted: boolean;
-  remindersGranted: boolean;
-}> {
-  const Cal = getCalendarModule();
-  if (!Cal) return { calendarGranted: false, remindersGranted: false };
-
-  let calendarGranted = false;
-  let remindersGranted = false;
-
-  try {
-    const res = await Cal.requestCalendarPermissions(false);
-    calendarGranted = res.status === 'granted';
-  } catch {
-    calendarGranted = false;
-  }
-
-  if (withReminders && Platform.OS === 'ios') {
-    try {
-      const remRes = await Cal.requestRemindersPermissions();
-      remindersGranted = remRes.status === 'granted';
-    } catch {
-      remindersGranted = false;
-    }
-  } else if (withReminders && Platform.OS === 'android') {
-    remindersGranted = true;
-  }
-
-  return { calendarGranted, remindersGranted };
-}
-
-async function clearPreviousSyncedIds(
-  Cal: typeof import('expo-calendar') | null,
-  settings: AppSettings
-): Promise<void> {
+  // Also attempt legacy ID cleanup as fallback
   if (Cal && Array.isArray(settings.calendarSyncedIds) && settings.calendarSyncedIds.length > 0) {
     for (const id of settings.calendarSyncedIds) {
       try {
         const ev = await Cal.ExpoCalendarEvent.get(id);
         await ev.delete();
-      } catch {
-        // Already removed by user or OS
-      }
+      } catch {}
     }
   }
 
-  if (
-    Cal &&
-    Platform.OS === 'ios' &&
-    Array.isArray(settings.reminderSyncedIds) &&
-    settings.reminderSyncedIds.length > 0
-  ) {
-    for (const id of settings.reminderSyncedIds) {
-      try {
-        const rem = await Cal.ExpoCalendarReminder.get(id);
-        await rem.delete();
-      } catch {
-        // Already removed or completed by user
-      }
-    }
-  }
-
+  // Clean up any legacy Android reminder notifications left from older versions
   if (Platform.OS !== 'web') {
     try {
       const scheduled = await Notifications.getAllScheduledNotificationsAsync();
@@ -338,14 +306,13 @@ async function clearPreviousSyncedIds(
 export async function clearAllSyncedCalendarItems(): Promise<void> {
   const Cal = getCalendarModule();
   const settings = await getAppSettings();
-  await clearPreviousSyncedIds(Cal, settings);
+  await purgeExistingIronRoutineEvents(Cal, settings);
   await updateAppSettings({
     calendarSyncedIds: [],
-    reminderSyncedIds: [],
   });
 }
 
-export async function syncWorkoutScheduleWithDevice(
+async function runSyncWorkoutScheduleWithDevice(
   plan: WorkoutPlan,
   overrideSettings?: AppSettings
 ): Promise<CalendarSyncResult> {
@@ -354,150 +321,93 @@ export async function syncWorkoutScheduleWithDevice(
     return {
       ok: false,
       eventsCreated: 0,
-      remindersCreated: 0,
       error: 'Calendar sync is available on iOS and Android devices.',
     };
   }
 
   const settings = overrideSettings || (await getAppSettings());
-  if (!settings.calendarSyncEnabled && !settings.remindersSyncEnabled) {
-    await clearPreviousSyncedIds(Cal, settings);
-    await updateAppSettings({ calendarSyncedIds: [], reminderSyncedIds: [] });
-    return { ok: true, eventsCreated: 0, remindersCreated: 0 };
+  if (!settings.calendarSyncEnabled) {
+    await purgeExistingIronRoutineEvents(Cal, settings);
+    await updateAppSettings({ calendarSyncedIds: [] });
+    return { ok: true, eventsCreated: 0 };
   }
 
-  const lang = getCurrentAppLanguage();
-  const hour = Number.isFinite(settings.preferredWorkoutHour) ? settings.preferredWorkoutHour : 18;
-  const minute = Number.isFinite(settings.preferredWorkoutMinute) ? settings.preferredWorkoutMinute : 0;
-  const durationMin = Math.max(20, settings.workoutDurationMinutes || 60);
+  const perm = await Cal.requestCalendarPermissions(false);
+  if (perm.status !== 'granted') {
+    return {
+      ok: false,
+      eventsCreated: 0,
+      error: translateText(getCurrentAppLanguage(), 'calendarPermDeniedError'),
+    };
+  }
 
-  const slots = buildUpcomingScheduleDates(plan, hour, minute, 14);
+  const calObj = await resolveTargetEventCalendar(Cal);
+  if (!calObj) {
+    return {
+      ok: false,
+      eventsCreated: 0,
+      error: translateText(getCurrentAppLanguage(), 'calendarNoWritableError'),
+    };
+  }
+
+  // Always purge existing events BEFORE inserting the updated 14-day schedule
+  await purgeExistingIronRoutineEvents(Cal, settings, calObj.id);
+
+  const slots = buildUpcomingScheduleDates(plan, DEFAULT_WORKOUT_HOUR, DEFAULT_WORKOUT_MINUTE, 14);
   const nextEventIds: string[] = [];
-  const nextReminderIds: string[] = [];
 
-  await clearPreviousSyncedIds(Cal, settings);
+  for (const { day, startDate } of slots) {
+    const durationMin = resolveDayDurationMinutes(day);
+    const endDate = new Date(startDate.getTime() + durationMin * 60 * 1000);
+    const dayMeta = DAYS_OF_WEEK.find((d) => d.id === day.id);
+    const exList = (day.exercises || [])
+      .slice(0, 8)
+      .map((ex, idx) => `${idx + 1}. ${ex.name} (${ex.sets}x${ex.reps})`)
+      .join('\n');
+    const deepLink = `ironroutine://workout/${day.id}`;
 
-  let targetCalName: string | undefined;
-  let targetRemName: string | undefined;
-
-  if (settings.calendarSyncEnabled) {
-    const perm = await Cal.requestCalendarPermissions(false);
-    if (perm.status !== 'granted') {
-      return {
-        ok: false,
-        eventsCreated: 0,
-        remindersCreated: 0,
-        error: translateText(lang, 'calendarPermDeniedError'),
-      };
-    }
-
-    const calObj = await resolveTargetEventCalendar(Cal);
-    if (!calObj) {
-      return {
-        ok: false,
-        eventsCreated: 0,
-        remindersCreated: 0,
-        error: translateText(lang, 'calendarNoWritableError'),
-      };
-    }
-    targetCalName = calObj.title;
-
-    for (const { day, startDate } of slots) {
-      const endDate = new Date(startDate.getTime() + durationMin * 60 * 1000);
-      const dayMeta = DAYS_OF_WEEK.find((d) => d.id === day.id);
-      const exList = (day.exercises || [])
-        .slice(0, 8)
-        .map((ex, idx) => `${idx + 1}. ${ex.name} (${ex.sets}x${ex.reps})`)
-        .join('\n');
-      const deepLink = `ironroutine://workout/${day.id}`;
-
-      try {
-        const created = await calObj.createEvent({
-          title: `Iron Routine: ${day.name}`,
-          startDate,
-          endDate,
-          location: 'Gym · Iron Routine',
-          url: Platform.OS === 'ios' ? deepLink : undefined,
-          notes: `${dayMeta ? dayMeta.label : ''} (${pad2(hour)}:${pad2(minute)})\n${exList}\n\n${deepLink}`,
-          alarms: [{ relativeOffset: -30, method: Cal.AlarmMethod.ALERT }],
-        });
-        if (created?.id) nextEventIds.push(created.id);
-      } catch (err) {
-        console.warn('Create calendar event error:', err);
-      }
-    }
-  }
-
-  if (settings.remindersSyncEnabled) {
-    if (Platform.OS === 'ios') {
-      const remPerm = await Cal.requestRemindersPermissions();
-      if (remPerm.status === 'granted') {
-        const remCal = await resolveTargetRemindersList(Cal);
-        targetRemName = remCal?.title || 'Reminders';
-        if (remCal) {
-          for (const { day, startDate } of slots.slice(0, 7)) {
-            const reminderDue = new Date(startDate.getTime() - 30 * 60 * 1000);
-            const exSummary = (day.exercises || [])
-              .slice(0, 5)
-              .map((ex) => ex.name)
-              .join(', ');
-            try {
-              const rem = await remCal.createReminder({
-                title: `Iron Routine · ${day.name}`,
-                startDate: reminderDue,
-                dueDate: startDate,
-                completed: false,
-                url: `ironroutine://workout/${day.id}`,
-                notes: exSummary
-                  ? `${exSummary}\nironroutine://workout/${day.id}`
-                  : `ironroutine://workout/${day.id}`,
-                alarms: [{ relativeOffset: -30 }],
-              });
-              if (rem?.id) nextReminderIds.push(rem.id);
-            } catch (err) {
-              console.warn('Create iOS reminder error:', err);
-            }
-          }
-        }
-      }
-    } else if (Platform.OS === 'android') {
-      targetRemName = 'Google / Android Reminders';
-      for (const { day, startDate } of slots.slice(0, 7)) {
-        const triggerDate = new Date(startDate.getTime() - 30 * 60 * 1000);
-        if (triggerDate.getTime() <= Date.now() + 10000) continue;
-        try {
-          const notifId = `${ANDROID_REMINDER_ID_PREFIX}${day.id}_${startDate.getTime()}`;
-          await Notifications.scheduleNotificationAsync({
-            identifier: notifId,
-            content: {
-              title: `Iron Routine · ${day.name}`,
-              body: translateText(lang, 'calendarReminderNotifBody', {
-                time: `${pad2(hour)}:${pad2(minute)}`,
-              }),
-              data: { deepLink: `ironroutine://workout/${day.id}` },
-            },
-            trigger: {
-              type: Notifications.SchedulableTriggerInputTypes.DATE,
-              date: triggerDate,
-            },
-          });
-          nextReminderIds.push(notifId);
-        } catch {}
-      }
+    try {
+      const created = await calObj.createEvent({
+        title: `Iron Routine: ${day.name}`,
+        startDate,
+        endDate,
+        location: 'Gym · Iron Routine',
+        url: Platform.OS === 'ios' ? deepLink : undefined,
+        notes: `${dayMeta ? dayMeta.label : ''} (${pad2(DEFAULT_WORKOUT_HOUR)}:${pad2(DEFAULT_WORKOUT_MINUTE)})\n${exList}\n\n${deepLink}`,
+        alarms: [{ relativeOffset: -30, method: Cal.AlarmMethod.ALERT }],
+      });
+      if (created?.id) nextEventIds.push(created.id);
+    } catch (err) {
+      console.warn('Create calendar event error:', err);
     }
   }
 
   await updateAppSettings({
     lastCalendarSyncAt: new Date().toISOString(),
     calendarSyncedIds: nextEventIds,
-    reminderSyncedIds: nextReminderIds,
   });
 
   return {
     ok: true,
     eventsCreated: nextEventIds.length,
-    remindersCreated: nextReminderIds.length,
-    targetCalendarName: targetCalName,
-    targetRemindersName: targetRemName,
+    targetCalendarName: calObj.title,
   };
+}
+
+export async function syncWorkoutScheduleWithDevice(
+  plan: WorkoutPlan,
+  overrideSettings?: AppSettings
+): Promise<CalendarSyncResult> {
+  if (inFlightSync) {
+    try {
+      await inFlightSync;
+    } catch {}
+  }
+  const job = runSyncWorkoutScheduleWithDevice(plan, overrideSettings).finally(() => {
+    if (inFlightSync === job) {
+      inFlightSync = null;
+    }
+  });
+  inFlightSync = job;
+  return job;
 }

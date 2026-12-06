@@ -29,6 +29,7 @@ import { ExerciseLibraryContent } from './ExerciseLibraryContent';
 import { SessionExercisePickerModal } from './SessionExercisePickerModal';
 import { calculate1RM, getLastExerciseMetrics } from '../services/storage';
 import { cloneExercise } from '../data/exerciseLibrary';
+import { estimateWorkoutCalories } from '../utils/exerciseCalories';
 import {
   resolveOrderedSessionExercises,
   resolveResumeExerciseIndex,
@@ -159,6 +160,7 @@ const FloatingRestTimeText: React.FC<{
 export interface ActiveWorkoutFinishSummary {
   durationMinutes: number;
   totalVolumeKg: number;
+  caloriesBurned: number;
   exercises: Exercise[];
   completedSets: number;
   totalSets: number;
@@ -1109,9 +1111,16 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
     }
 
     const elapsedNow = Math.max(0, Math.floor((Date.now() - workoutStartTimeRef.current) / 1000));
+    const durationMinutes = Math.max(1, Math.round(elapsedNow / 60));
+    const caloriesBurned = estimateWorkoutCalories({
+      exercises,
+      setsMap: dayProgress.sets,
+      durationMinutes,
+    });
     onFinishWorkout({
-      durationMinutes: Math.max(1, Math.round(elapsedNow / 60)),
+      durationMinutes,
       totalVolumeKg: Math.round(totalVolumeKg),
+      caloriesBurned,
       exercises,
       completedSets: completedSetsCount,
       totalSets,

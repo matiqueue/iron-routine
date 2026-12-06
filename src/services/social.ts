@@ -127,8 +127,16 @@ export function saveCachedChat(
   };
   chatCacheMemory.set(memKey, nextSnap);
 
+  const safeTheme =
+    nextSnap.theme &&
+    nextSnap.theme.customUri &&
+    nextSnap.theme.customUri.length > 20_000
+      ? { ...nextSnap.theme, customUri: null }
+      : nextSnap.theme;
+
   const persistedSnap: CachedChatSnapshot = {
     ...nextSnap,
+    theme: safeTheme,
     messages: realMessages
       .slice(-CHAT_CACHE_MAX_PERSISTED_MESSAGES)
       .map(trimMessageForStorage),
@@ -264,6 +272,24 @@ export async function registerPushTokenInCloud(
         action: 'register_push_token',
         token: pushToken,
         platform,
+      }),
+    });
+  } catch {}
+}
+
+export async function unregisterPushTokenInCloud(pushToken?: string): Promise<void> {
+  const session = await getStoredCloudSession();
+  if (!session?.token) return;
+  try {
+    await fetch(SOCIAL_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        action: 'unregister_push_token',
+        ...(pushToken ? { token: pushToken } : {}),
       }),
     });
   } catch {}
@@ -426,6 +452,10 @@ export async function buildAndPublishSocialProfile(
           recentPrs,
           lastWorkoutAt: latestWorkout?.date || null,
           latestWorkoutTitle: latestWorkout?.dayName || undefined,
+          latestWorkoutSets: latestWorkout?.completedSets || undefined,
+          latestWorkoutVolumeKg: latestWorkout?.totalVolumeKg || undefined,
+          latestWorkoutDurationMin: latestWorkout?.durationMinutes || undefined,
+          latestWorkoutCalories: latestWorkout?.caloriesBurned || undefined,
           statusNote: active.statusNote,
           showActivityToFriends: active.showActivityToFriends !== false,
         },
@@ -728,7 +758,7 @@ export async function deleteChatMessage(friendId: string, messageId: string): Pr
 
 export async function saveSharedChatTheme(
   friendId: string,
-  theme: { themeId: string; wallpaperId: string; customUri?: string | null }
+  theme: SharedChatTheme
 ): Promise<SharedChatTheme | null> {
   const session = await getStoredCloudSession();
   if (!session?.token || !friendId) return null;
@@ -745,6 +775,9 @@ export async function saveSharedChatTheme(
         themeId: theme.themeId,
         wallpaperId: theme.wallpaperId,
         customUri: theme.customUri || null,
+        bubbleStyle: theme.bubbleStyle || 'solid',
+        dimOpacity: theme.dimOpacity,
+        blurCustom: theme.blurCustom,
       }),
     });
     const data = await res.json().catch(() => null);
@@ -798,6 +831,7 @@ export async function sendChatMessage(params: {
         action: 'send_message',
         friendId: params.friendId,
         silent: params.silent,
+        localDate: getLocalDateKey(),
         ...wire,
       }),
     });
@@ -889,6 +923,7 @@ export async function reactToChatMessage(
           friendId,
           messageId,
           emoji,
+          localDate: getLocalDateKey(),
         }),
       }),
     ]);
@@ -948,6 +983,104 @@ export async function reportSocialUser(
     return Boolean(res.ok && data?.ok);
   } catch {
     return false;
+  }
+}
+
+export interface CreatedInviteToken {
+  code: string;
+  kind: 'qr' | 'link';
+  expiresAt: string;
+  ttlSeconds: number;
+  maxUses: number;
+  usesCount: number;
+  url: string;
+}
+
+export async function createInviteToken(
+  kind: 'qr' | 'link' = 'qr'
+): Promise<{ ok: boolean; invite?: CreatedInviteToken; error?: string }> {
+  const session = await getStoredCloudSession();
+  if (!session?.token) {
+    return { ok: false, error: getFriendlySocialError('UNAUTHORIZED') };
+  }
+  try {
+    const res = await fetch(SOCIAL_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        action: 'create_invite_token',
+        kind,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok || !data?.code) {
+      return { ok: false, error: getFriendlySocialError(data?.error) };
+    }
+    return {
+      ok: true,
+      invite: {
+        code: String(data.code),
+        kind: data.kind === 'link' ? 'link' : 'qr',
+        expiresAt: String(data.expiresAt),
+        ttlSeconds: Number(data.ttlSeconds || 30),
+        maxUses: Number(data.maxUses || 5),
+        usesCount: Number(data.usesCount || 0),
+        url: String(data.url),
+      },
+    };
+  } catch {
+    return { ok: false, error: translateText(getCurrentAppLanguage(), 'socialNetworkError') };
+  }
+}
+
+export async function redeemInviteToken(code: string): Promise<{
+  ok: boolean;
+  alreadyFriends?: boolean;
+  friend?: FriendProfileSummary | null;
+  errorCode?: string;
+  error?: string;
+}> {
+  const cleanCode = String(code || '').trim();
+  if (!cleanCode) {
+    return { ok: false, errorCode: 'INVITE_EXPIRED' };
+  }
+  const session = await getStoredCloudSession();
+  if (!session?.token) {
+    return { ok: false, errorCode: 'UNAUTHORIZED', error: getFriendlySocialError('UNAUTHORIZED') };
+  }
+  try {
+    const res = await fetch(SOCIAL_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        action: 'redeem_invite_token',
+        code: cleanCode,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        errorCode: data?.error ? String(data.error) : 'INVITE_EXPIRED',
+        error:
+          data?.error === 'INVITE_EXPIRED'
+            ? translateText(getCurrentAppLanguage(), 'qrExpiredError')
+            : getFriendlySocialError(data?.error),
+      };
+    }
+    return {
+      ok: true,
+      alreadyFriends: Boolean(data.alreadyFriends),
+      friend: (data.friend as FriendProfileSummary) || null,
+    };
+  } catch {
+    return { ok: false, error: translateText(getCurrentAppLanguage(), 'socialNetworkError') };
   }
 }
 

@@ -257,6 +257,7 @@ export const PlanTab: React.FC<PlanTabProps> = ({
   const [showLibrary, setShowLibrary] = useState(false);
   const [hintDismissedDate, setHintDismissedDate] = useState<string | null>(null);
   const [hintReady, setHintReady] = useState(false);
+  const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
   const hintFadeAnim = useRef(new Animated.Value(1)).current;
 
   const todayKey = getLocalDateKey();
@@ -355,28 +356,36 @@ export const PlanTab: React.FC<PlanTabProps> = ({
             <TouchableOpacity
               style={[
                 styles.libraryBtn,
-                { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+                {
+                  backgroundColor: theme.bgSecondary,
+                  borderColor: theme.border,
+                  opacity: isSyncingCalendar ? 0.6 : 1,
+                },
               ]}
+              disabled={isSyncingCalendar}
               onPress={async () => {
-                if (!activePlan) return;
+                if (!activePlan || isSyncingCalendar) return;
                 triggerSelectionHaptic();
-                const currentSettings = await getAppSettings();
-                const nextSettings = await updateAppSettings({
-                  calendarSyncEnabled: true,
-                  remindersSyncEnabled: true,
-                });
-                const res = await syncWorkoutScheduleWithDevice(activePlan, nextSettings || currentSettings);
-                if (res.ok) {
-                  triggerNotificationHaptic('success');
-                  Alert.alert(
-                    t('calendarSyncedSuccessTitle'),
-                    t('calendarSyncedSuccessBody', {
-                      events: res.eventsCreated,
-                      reminders: res.remindersCreated,
-                    })
-                  );
-                } else if (res.error) {
-                  Alert.alert(t('errorTitle'), res.error);
+                setIsSyncingCalendar(true);
+                try {
+                  const currentSettings = await getAppSettings();
+                  const nextSettings = await updateAppSettings({
+                    calendarSyncEnabled: true,
+                  });
+                  const res = await syncWorkoutScheduleWithDevice(activePlan, nextSettings || currentSettings);
+                  if (res.ok) {
+                    triggerNotificationHaptic('success');
+                    Alert.alert(
+                      t('calendarSyncedSuccessTitle'),
+                      t('calendarSyncedSuccessBody', {
+                        events: res.eventsCreated,
+                      })
+                    );
+                  } else if (res.error) {
+                    Alert.alert(t('errorTitle'), res.error);
+                  }
+                } finally {
+                  setIsSyncingCalendar(false);
                 }
               }}
               activeOpacity={0.75}

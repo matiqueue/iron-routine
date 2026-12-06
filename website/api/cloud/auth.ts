@@ -8,6 +8,7 @@ import {
   getCloudUser,
   getOAuthAttempt,
   jsonResponse,
+  pruneExpiredOAuthAttempts,
   saveCloudUser,
   saveOAuthAttempt,
   signCloudToken,
@@ -117,9 +118,31 @@ function isAttemptFresh(createdAt?: string): boolean {
   return !Number.isNaN(ts) && Date.now() - ts <= OAUTH_ATTEMPT_TTL_MS;
 }
 
+let cachedClerkJwks: { keys: any[]; fetchedAt: number } | null = null;
+
+async function getClerkJwks(secretKey: string, forceRefresh = false): Promise<any[]> {
+  if (
+    !forceRefresh &&
+    cachedClerkJwks &&
+    Date.now() - cachedClerkJwks.fetchedAt < 60 * 60 * 1000
+  ) {
+    return cachedClerkJwks.keys;
+  }
+  const res = await fetch('https://api.clerk.com/v1/jwks', {
+    headers: { Authorization: `Bearer ${secretKey}` },
+  });
+  if (!res.ok) {
+    throw new Error('Failed to fetch Clerk JWKS');
+  }
+  const data: any = await res.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedClerkJwks = { keys, fetchedAt: Date.now() };
+  return keys;
+}
+
 /**
- * Verifies a Clerk frontend session JWT via Clerk Backend API (`CLERK_SECRET_KEY`),
- * returning the cryptographically verified Clerk userId, email, displayName and avatarUrl.
+ * Cryptographically verifies a Clerk frontend session JWT signature against Clerk JWKS
+ * AND verifies active session status via Clerk Backend API (`CLERK_SECRET_KEY`).
  */
 async function verifyClerkSessionJwt(jwt?: string | null): Promise<{
   clerkUserId: string;
@@ -133,10 +156,17 @@ async function verifyClerkSessionJwt(jwt?: string | null): Promise<{
   const parts = jwt.trim().split('.');
   if (parts.length !== 3) return null;
 
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: any = null;
   let payload: any = null;
   try {
-    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
   } catch {
+    return null;
+  }
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') {
     return null;
   }
 
@@ -148,12 +178,28 @@ async function verifyClerkSessionJwt(jwt?: string | null): Promise<{
     return null;
   }
 
-  const headers = {
-    Authorization: `Bearer ${secretKey}`,
-    'Content-Type': 'application/json',
-  };
-
   try {
+    // 1. Cryptographic RS256 signature verification against Clerk JWKS
+    let jwks = await getClerkJwks(secretKey, false);
+    let jwk = jwks.find((k) => k?.kid === header.kid);
+    if (!jwk) {
+      jwks = await getClerkJwks(secretKey, true);
+      jwk = jwks.find((k) => k?.kid === header.kid);
+    }
+    if (!jwk) return null;
+
+    const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+    const signingInput = Buffer.from(`${headerB64}.${payloadB64}`, 'utf8');
+    const signature = Buffer.from(sigB64, 'base64url');
+    if (!crypto.verify('RSA-SHA256', signingInput, publicKey, signature)) {
+      return null;
+    }
+
+    const headers = {
+      Authorization: `Bearer ${secretKey}`,
+      'Content-Type': 'application/json',
+    };
+
     const sessRes = await fetch(
       `https://api.clerk.com/v1/sessions/${encodeURIComponent(sid)}`,
       { headers }
@@ -228,7 +274,8 @@ export default {
 
         const clientDisplayName = String(body?.displayName || '').trim().slice(0, 64);
         const appleSubUserId = deriveUserId(`apple_sub:${verified.sub}`);
-        const emailUserId = verified.email ? deriveUserId(verified.email) : null;
+        const emailUserId =
+          verified.email && verified.emailVerified ? deriveUserId(verified.email) : null;
 
         let existing = await getCloudUser(appleSubUserId);
         if (!existing && emailUserId) {
@@ -332,6 +379,7 @@ export default {
 
       // 1. Start a Clerk OAuth handoff attempt for mobile Google / Apple sign-in
       if (action === 'create_attempt') {
+        void pruneExpiredOAuthAttempts();
         const provider: CloudAuthProvider = body?.provider === 'apple' ? 'apple' : 'google';
         const deviceIdentityId = String(body?.deviceIdentityId || '').trim().slice(0, 48);
         const displayName = String(body?.displayName || '').trim().slice(0, 64);

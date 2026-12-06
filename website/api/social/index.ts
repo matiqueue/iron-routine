@@ -12,10 +12,12 @@ import {
   getFriendLastReadAt,
   getPairCheerStreak,
   getSocialHubForUser,
+  getSocialProfile,
   markChatRead,
   normalizeNickServer,
   orderedPair,
   publishSocialProfile,
+  recordPairInteractionDay,
   registerUserE2eePublicKey,
   saveChatPairTheme,
   saveEncryptedChatMessage,
@@ -23,6 +25,7 @@ import {
   searchUsersByNickPg,
   sendPushNotificationToUser,
   toggleChatMessageReaction,
+  unregisterUserPushToken,
 } from '../_lib/socialStore.js';
 
 function extractBearerToken(request: Request): string | null {
@@ -51,9 +54,23 @@ export default {
       await ensureSchema();
       const sql = getSql();
 
+      const caller = await getCloudUser(userId);
+      if (!caller) {
+        return jsonResponse({ ok: false, error: 'SESSION_INVALID' }, 401);
+      }
+
       if (request.method === 'GET') {
         const url = new URL(request.url);
         const action = String(url.searchParams.get('action') || 'hub').trim();
+
+        const getRl = await checkRateLimit({
+          key: action === 'search' ? `social_search:${userId}` : `social_get:${userId}`,
+          limit: action === 'search' ? 30 : 180,
+          windowSeconds: 60,
+        });
+        if (!getRl.allowed) {
+          return rateLimitedResponse(getRl.retryAfterSeconds);
+        }
 
         if (action === 'hub') {
           const localDate = url.searchParams.get('localDate');
@@ -126,12 +143,20 @@ export default {
         return jsonResponse({ ok: true });
       }
 
+      if (action === 'unregister_push_token') {
+        const pushToken = typeof body?.token === 'string' ? body.token.trim() : undefined;
+        await unregisterUserPushToken(userId, pushToken);
+        return jsonResponse({ ok: true });
+      }
+
       if (action === 'claim_nickname') {
+        // Never allow client to bypass the 30-day cooldown once a nickname has been established
+        const enforceCooldownServer = Boolean(caller.nickname);
         const res = await claimUserNickname({
           userId,
           requestedNickname: String(body?.nickname || ''),
           displayName: body?.displayName ? String(body.displayName).trim() : undefined,
-          enforceCooldown: body?.enforceCooldown !== false,
+          enforceCooldown: enforceCooldownServer,
         });
         if (!res.ok) {
           return jsonResponse(res, res.status || 400);
@@ -235,18 +260,38 @@ export default {
           return jsonResponse({ ok: true });
         }
 
-        await sql`
-          DELETE FROM friend_requests
-          WHERE from_user_id = ${targetUserId} AND to_user_id = ${userId}
-        `;
-
         if (decision === 'accept') {
+          const blockCheck: any[] = await sql`
+            SELECT 1 FROM blocked_users
+            WHERE (blocker_id = ${userId} AND blocked_id = ${targetUserId})
+               OR (blocker_id = ${targetUserId} AND blocked_id = ${userId})
+            LIMIT 1
+          `;
+          if (blockCheck.length > 0) {
+            return jsonResponse({ ok: false, error: 'USER_BLOCKED' }, 403);
+          }
+
+          const deleted: any[] = await sql`
+            DELETE FROM friend_requests
+            WHERE from_user_id = ${targetUserId} AND to_user_id = ${userId}
+            RETURNING id
+          `;
+          if (deleted.length === 0) {
+            return jsonResponse({ ok: false, error: 'REQUEST_NOT_FOUND' }, 404);
+          }
+
           const [ua, ub] = orderedPair(userId, targetUserId);
           await sql`
             INSERT INTO friendships (user_a, user_b) VALUES (${ua}, ${ub}) ON CONFLICT DO NOTHING
           `;
+          return jsonResponse({ ok: true, accepted: true });
         }
-        return jsonResponse({ ok: true, accepted: decision === 'accept' });
+
+        await sql`
+          DELETE FROM friend_requests
+          WHERE from_user_id = ${targetUserId} AND to_user_id = ${userId}
+        `;
+        return jsonResponse({ ok: true, accepted: false });
       }
 
       if (action === 'remove_friend') {
@@ -308,7 +353,7 @@ export default {
         return jsonResponse({ ok: true, reportId });
       }
 
-      if (action === 'send_cheer') {
+        if (action === 'send_cheer') {
         const targetUserId = String(body?.targetUserId || '').trim();
         const activityId = body?.activityId ? String(body.activityId) : null;
         const count = Math.max(1, Math.min(200, Math.round(Number(body?.count || 1) || 1)));
@@ -328,26 +373,32 @@ export default {
             SELECT user_id, cheered_by, cheers_count FROM social_activities WHERE id = ${activityId} LIMIT 1
           `;
           if (rows[0]) {
+            const recipientId = String(rows[0].user_id || '');
+            if (!recipientId || (recipientId !== userId && !(await areUsersFriends(userId, recipientId)))) {
+              return jsonResponse({ ok: false, error: 'NOT_FRIENDS' }, 403);
+            }
             const set = new Set<string>(Array.isArray(rows[0].cheered_by) ? rows[0].cheered_by : []);
             set.add(userId);
             const next = Array.from(set);
-            const nextCount =
-              Math.max(Number(rows[0].cheers_count || 0), set.size - 1) + count;
-            await sql`
+            const updatedRows: any[] = await sql`
               UPDATE social_activities
               SET cheered_by = ${JSON.stringify(next)}::jsonb,
-                  cheers_count = ${nextCount}
+                  cheers_count = GREATEST(cheers_count, ${next.length - 1}) + ${count}
               WHERE id = ${activityId}
+              RETURNING cheers_count
             `;
-            const recipientId = String(rows[0].user_id || targetUserId);
+            const nextCount = Number(updatedRows[0]?.cheers_count || count);
             let cheerStreakDays = 0;
             let cheeredTodayWithMe = false;
-            if (recipientId && recipientId !== userId) {
+            if (recipientId !== userId) {
               const burstId = `cb_${crypto.randomBytes(8).toString('hex')}`;
-              await sql`
-                INSERT INTO cheer_bursts (id, from_user_id, to_user_id, activity_id, burst_count, day_key)
-                VALUES (${burstId}, ${userId}, ${recipientId}, ${activityId}, ${count}, ${cheerDayKey})
-              `;
+              await Promise.all([
+                sql`
+                  INSERT INTO cheer_bursts (id, from_user_id, to_user_id, activity_id, burst_count, day_key)
+                  VALUES (${burstId}, ${userId}, ${recipientId}, ${activityId}, ${count}, ${cheerDayKey})
+                `,
+                recordPairInteractionDay(userId, recipientId, cheerDayKey),
+              ]);
               const st = await getPairCheerStreak(userId, recipientId, cheerDayKey);
               cheerStreakDays = st.streakDays;
               cheeredTodayWithMe = st.cheeredToday;
@@ -366,21 +417,25 @@ export default {
           Array.isArray(profRows[0].cheered_by) ? profRows[0].cheered_by : []
         );
         cheeredSet.add(userId);
-        const nextCheers = Number(profRows[0].cheers_count || 0) + count;
-        await sql`
+        const updatedProfRows: any[] = await sql`
           UPDATE athlete_profiles
           SET cheered_by = ${JSON.stringify(Array.from(cheeredSet))}::jsonb,
-              cheers_count = ${nextCheers}
+              cheers_count = cheers_count + ${count}
           WHERE user_id = ${targetUserId}
+          RETURNING cheers_count
         `;
+        const nextCheers = Number(updatedProfRows[0]?.cheers_count || count);
         let cheerStreakDays = 0;
         let cheeredTodayWithMe = false;
         if (targetUserId !== userId) {
           const burstId = `cb_${crypto.randomBytes(8).toString('hex')}`;
-          await sql`
-            INSERT INTO cheer_bursts (id, from_user_id, to_user_id, activity_id, burst_count, day_key)
-            VALUES (${burstId}, ${userId}, ${targetUserId}, ${null}, ${count}, ${cheerDayKey})
-          `;
+          await Promise.all([
+            sql`
+              INSERT INTO cheer_bursts (id, from_user_id, to_user_id, activity_id, burst_count, day_key)
+              VALUES (${burstId}, ${userId}, ${targetUserId}, ${null}, ${count}, ${cheerDayKey})
+            `,
+            recordPairInteractionDay(userId, targetUserId, cheerDayKey),
+          ]);
           const st = await getPairCheerStreak(userId, targetUserId, cheerDayKey);
           cheerStreakDays = st.streakDays;
           cheeredTodayWithMe = st.cheeredToday;
@@ -395,6 +450,7 @@ export default {
         const senderPublicKey = String(body?.senderPublicKey || '').trim();
         const recipientPublicKey = String(body?.recipientPublicKey || '').trim();
         const alg = String(body?.alg || 'x25519-xsalsa20-poly1305').trim();
+        const rawLocalDate = typeof body?.localDate === 'string' ? body.localDate.trim() : '';
 
         if (!friendId || !ciphertext || !nonce || !senderPublicKey || !recipientPublicKey) {
           return jsonResponse({ ok: false, error: 'INVALID_ENCRYPTED_PAYLOAD' }, 400);
@@ -419,13 +475,15 @@ export default {
 
         const silent = Boolean(body?.silent);
         if (!silent) {
+          await recordPairInteractionDay(userId, friendId, rawLocalDate).catch(() => {});
           const sender = await getCloudUser(userId).catch(() => null);
           const senderTitle =
             sender?.displayName || (sender?.nickname ? `@${sender.nickname}` : 'Iron Routine');
           await sendPushNotificationToUser({
             recipientUserId: friendId,
             title: senderTitle,
-            body: sender?.nickname ? `@${sender.nickname} · nowa wiadomość` : 'Nowa wiadomość',
+            subtitle: sender?.nickname ? `@${sender.nickname}` : undefined,
+            body: 'Nowa zaszyfrowana wiadomość 💬',
             data: {
               type: 'chat_message',
               friendId: userId,
@@ -475,6 +533,7 @@ export default {
         const friendId = String(body?.friendId || '').trim();
         const messageId = String(body?.messageId || '').trim();
         const emoji = String(body?.emoji || '').trim().slice(0, 8);
+        const rawLocalDate = typeof body?.localDate === 'string' ? body.localDate.trim() : '';
         if (!friendId || !messageId || !emoji) {
           return jsonResponse({ ok: false, error: 'INVALID_REACTION' }, 400);
         }
@@ -485,6 +544,7 @@ export default {
         if (!message) {
           return jsonResponse({ ok: false, error: 'MESSAGE_NOT_FOUND' }, 404);
         }
+        await recordPairInteractionDay(userId, friendId, rawLocalDate).catch(() => {});
         return jsonResponse({ ok: true, message });
       }
 
@@ -514,8 +574,119 @@ export default {
           themeId: String(body?.themeId || 'monochrome').slice(0, 32),
           wallpaperId: String(body?.wallpaperId || 'none').slice(0, 32),
           customUri,
+          bubbleStyle: body?.bubbleStyle,
+          dimOpacity: typeof body?.dimOpacity === 'number' ? body.dimOpacity : undefined,
+          blurCustom: typeof body?.blurCustom === 'boolean' ? body.blurCustom : undefined,
         });
         return jsonResponse({ ok: true, theme: saved });
+      }
+
+      if (action === 'create_invite_token') {
+        const kind = body?.kind === 'link' ? 'link' : 'qr';
+        const code = crypto.randomBytes(9).toString('base64url').slice(0, 12);
+        const maxUses = 5;
+        const dbTtlSec = kind === 'qr' ? 35 : 24 * 60 * 60;
+        const uiTtlSec = kind === 'qr' ? 30 : 24 * 60 * 60;
+        const expiresAt = new Date(Date.now() + dbTtlSec * 1000).toISOString();
+
+        // Purge expired tokens created earlier by this user so table stays compact
+        await sql`
+          DELETE FROM friend_invite_tokens
+          WHERE inviter_user_id = ${userId} AND expires_at < NOW()
+        `;
+        await sql`
+          INSERT INTO friend_invite_tokens (code, inviter_user_id, kind, max_uses, uses_count, expires_at, created_at)
+          VALUES (${code}, ${userId}, ${kind}, ${maxUses}, 0, ${expiresAt}::timestamptz, NOW())
+        `;
+        const inviter = await getCloudUser(userId).catch(() => null);
+        const nickPart = inviter?.nickname ? `&nick=${encodeURIComponent(inviter.nickname)}` : '';
+        const url = `https://iron-routine-app.vercel.app/invite?c=${encodeURIComponent(code)}${nickPart}`;
+        return jsonResponse({
+          ok: true,
+          code,
+          kind,
+          expiresAt,
+          ttlSeconds: uiTtlSec,
+          maxUses,
+          usesCount: 0,
+          url,
+        });
+      }
+
+      if (action === 'redeem_invite_token') {
+        const code = String(body?.code || '').trim();
+        if (!code || code.length < 6) {
+          return jsonResponse({ ok: false, error: 'INVITE_EXPIRED' }, 410);
+        }
+
+        const tokenRows: any[] = await sql`
+          SELECT * FROM friend_invite_tokens WHERE code = ${code} LIMIT 1
+        `;
+        const tok = tokenRows[0];
+        if (!tok) {
+          return jsonResponse({ ok: false, error: 'INVITE_EXPIRED' }, 410);
+        }
+        const inviterId = String(tok.inviter_user_id);
+        if (inviterId === userId) {
+          return jsonResponse({ ok: false, error: 'SELF_INVITE' }, 400);
+        }
+
+        const blockCheck: any[] = await sql`
+          SELECT 1 FROM blocked_users
+          WHERE (blocker_id = ${userId} AND blocked_id = ${inviterId})
+             OR (blocker_id = ${inviterId} AND blocked_id = ${userId})
+          LIMIT 1
+        `;
+        if (blockCheck.length > 0) {
+          return jsonResponse({ ok: false, error: 'USER_BLOCKED' }, 403);
+        }
+
+        if (await areUsersFriends(userId, inviterId)) {
+          const friendProfile = await getSocialProfile(inviterId, userId);
+          return jsonResponse({ ok: true, alreadyFriends: true, accepted: true, friend: friendProfile });
+        }
+
+        const updatedRows: any[] = await sql`
+          UPDATE friend_invite_tokens
+          SET uses_count = uses_count + 1
+          WHERE code = ${code}
+            AND uses_count < max_uses
+            AND expires_at > NOW()
+          RETURNING *
+        `;
+        if (updatedRows.length === 0) {
+          return jsonResponse({ ok: false, error: 'INVITE_EXPIRED' }, 410);
+        }
+
+        const [ua, ub] = orderedPair(userId, inviterId);
+        await Promise.all([
+          sql`
+            DELETE FROM friend_requests
+            WHERE (from_user_id = ${userId} AND to_user_id = ${inviterId})
+               OR (from_user_id = ${inviterId} AND to_user_id = ${userId})
+          `,
+          sql`
+            INSERT INTO friendships (user_a, user_b) VALUES (${ua}, ${ub}) ON CONFLICT DO NOTHING
+          `,
+          recordPairInteractionDay(userId, inviterId),
+        ]);
+
+        const [friendProfile, myUser] = await Promise.all([
+          getSocialProfile(inviterId, userId),
+          getCloudUser(userId).catch(() => null),
+        ]);
+
+        if (myUser) {
+          await sendPushNotificationToUser({
+            recipientUserId: inviterId,
+            title: myUser.displayName || 'Iron Routine',
+            subtitle: myUser.nickname ? `@${myUser.nickname}` : undefined,
+            body: 'Dołączył(a) do Twoich znajomych z zaproszenia! 🤝',
+            data: { type: 'friend_accepted', friendId: userId },
+          }).catch(() => {});
+        }
+
+        return jsonResponse({ ok: true, accepted: true, friend: friendProfile });
       }
 
       if (action === 'mark_read') {

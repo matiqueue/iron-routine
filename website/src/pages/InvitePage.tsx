@@ -1,24 +1,34 @@
 import { useEffect, useMemo } from 'react';
 
 export function InvitePage() {
-  const nick = useMemo(() => {
-    if (typeof window === 'undefined') return '';
+  const { nick, code } = useMemo(() => {
+    if (typeof window === 'undefined') return { nick: '', code: '' };
     const params = new URLSearchParams(window.location.search);
     const fromQuery = (params.get('nick') || params.get('nickname') || '')
       .trim()
       .replace(/^@+/, '');
-    if (fromQuery) return fromQuery;
+    const codeQuery = (params.get('c') || params.get('code') || '').trim();
+    if (fromQuery || codeQuery) {
+      return { nick: fromQuery, code: codeQuery };
+    }
 
     const parts = window.location.pathname.split('/').filter(Boolean);
     if (parts.length >= 2 && (parts[0] === 'invite' || parts[0] === 'u')) {
-      return decodeURIComponent(parts[1]).trim().replace(/^@+/, '');
+      return {
+        nick: decodeURIComponent(parts[1]).trim().replace(/^@+/, ''),
+        code: '',
+      };
     }
-    return '';
+    return { nick: '', code: '' };
   }, []);
 
-  const deepLink = nick
-    ? `ironroutine://add-friend?nick=${encodeURIComponent(nick)}`
-    : 'ironroutine://add-friend';
+  const deepLink = useMemo(() => {
+    const q = new URLSearchParams();
+    if (code) q.set('c', code);
+    if (nick) q.set('nick', nick);
+    const qs = q.toString();
+    return qs ? `ironroutine://add-friend?${qs}` : 'ironroutine://add-friend';
+  }, [code, nick]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -39,10 +49,12 @@ export function InvitePage() {
             IRON ROUTINE · CREW INVITE
           </p>
           <h1 className="text-2xl font-black tracking-tight text-white">
-            {nick ? `Dodaj @${nick} do Znajomych` : 'Dodaj znajomego w Iron Routine'}
+            {nick ? `Dołącz do @${nick} w Znajomych` : 'Natychmiastowe zaproszenie Iron Routine'}
           </h1>
           <p className="text-sm text-zinc-400">
-            Otwieramy aplikację Iron Routine prosto na ekranie dodawania znajomych...
+            {code
+              ? 'Po otwarciu aplikacji zaproszenie zostanie automatycznie zaakceptowane.'
+              : 'Otwieramy aplikację Iron Routine prosto na ekranie dodawania znajomych...'}
           </p>
         </div>
 

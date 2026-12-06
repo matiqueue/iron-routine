@@ -53,6 +53,8 @@ interface TodayScreenProps {
   streak: number;
   bestPRs: { [exerciseId: string]: PRRecord };
   healthSummary: HealthDailySummary | null;
+  todayWorkoutCalories?: number;
+  unexportedTodayWorkoutCalories?: number;
   isHealthLoading?: boolean;
   onRefreshHealth?: () => void;
   onConnectHealth: () => void;
@@ -100,6 +102,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   streak,
   bestPRs,
   healthSummary,
+  todayWorkoutCalories = 0,
+  unexportedTodayWorkoutCalories = 0,
   isHealthLoading = false,
   onRefreshHealth,
   onConnectHealth,
@@ -483,6 +487,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
             weight={activeProfile?.weight}
             height={activeProfile?.height}
             summary={healthSummary}
+            todayWorkoutCalories={todayWorkoutCalories}
+            unexportedTodayWorkoutCalories={unexportedTodayWorkoutCalories}
             isWorkoutDay={false}
             isLoading={isHealthLoading}
             onOpenBodyStats={onOpenBodyStats}
@@ -859,6 +865,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
             weight={activeProfile?.weight}
             height={activeProfile?.height}
             summary={healthSummary}
+            todayWorkoutCalories={todayWorkoutCalories}
+            unexportedTodayWorkoutCalories={unexportedTodayWorkoutCalories}
             isWorkoutDay={true}
             isLoading={isHealthLoading}
             onOpenBodyStats={onOpenBodyStats}
@@ -1078,6 +1086,8 @@ interface OpenBiometricsAndRecoverySectionProps {
   weight?: number;
   height?: number;
   summary: HealthDailySummary | null;
+  todayWorkoutCalories?: number;
+  unexportedTodayWorkoutCalories?: number;
   isWorkoutDay: boolean;
   isLoading?: boolean;
   onOpenBodyStats: () => void;
@@ -1091,6 +1101,8 @@ const OpenBiometricsAndRecoverySection: React.FC<
   weight,
   height,
   summary,
+  todayWorkoutCalories = 0,
+  unexportedTodayWorkoutCalories = 0,
   isLoading = false,
   onOpenBodyStats,
   onRefresh,
@@ -1100,6 +1112,13 @@ const OpenBiometricsAndRecoverySection: React.FC<
   const { t, localeCode } = useLanguage();
   const isConnected = Boolean(summary?.authorized);
   const platformLabel = Platform.OS === 'ios' ? 'APPLE HEALTH' : 'HEALTH CONNECT';
+
+  const effectiveActiveCalories =
+    summary?.activeCalories !== null && summary?.activeCalories !== undefined
+      ? summary.activeCalories + unexportedTodayWorkoutCalories
+      : todayWorkoutCalories > 0
+      ? todayWorkoutCalories
+      : null;
 
   const bmiValue = useMemo(() => {
     if (!weight || !height || height < 100) return null;
@@ -1111,8 +1130,8 @@ const OpenBiometricsAndRecoverySection: React.FC<
   const sleepPct = summary?.sleepHours
     ? Math.min(100, Math.round((summary.sleepHours / 8) * 100))
     : 12;
-  const kcalPct = summary?.activeCalories
-    ? Math.min(100, Math.round((summary.activeCalories / 600) * 100))
+  const kcalPct = effectiveActiveCalories
+    ? Math.min(100, Math.round((effectiveActiveCalories / 600) * 100))
     : 12;
 
   const glassPillBg = isDark
@@ -1286,22 +1305,22 @@ const OpenBiometricsAndRecoverySection: React.FC<
             {t('activeKcalUpper')}
           </Text>
           <Text style={[styles.telemetryCellValue, { color: theme.text }]}>
-            {isConnected &&
-            summary?.activeCalories !== null &&
-            summary?.activeCalories !== undefined
-              ? `${summary.activeCalories}`
+            {effectiveActiveCalories !== null && effectiveActiveCalories !== undefined
+              ? `${effectiveActiveCalories}`
               : isConnected && summary?.distanceKm
               ? `${summary.distanceKm} km`
               : '--'}
           </Text>
           <AnimatedMiniBar
-            pct={isConnected ? kcalPct : 12}
+            pct={effectiveActiveCalories !== null ? kcalPct : 12}
             color="#F59E0B"
             trackColor={theme.bgSecondary}
             delayMs={180}
           />
-          <Text style={[styles.telemetryCellSub, { color: theme.textSecondary }]}>
-            {isConnected && summary?.activeCalories !== null
+          <Text style={[styles.telemetryCellSub, { color: todayWorkoutCalories > 0 ? '#F59E0B' : theme.textSecondary }]}>
+            {todayWorkoutCalories > 0
+              ? t('workoutBurnedSub', { kcal: todayWorkoutCalories })
+              : isConnected && summary?.activeCalories !== null
               ? t('burnedToday')
               : t('noDataLabel')}
           </Text>
