@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { ArrowUpRight, Coffee, Download, GitBranch, Menu, X } from 'lucide-react';
 import {
-  APK_DOWNLOAD_URL,
   BUY_ME_COFFEE_URL,
   GITHUB_REPO,
   NAV_ITEMS,
@@ -81,15 +80,13 @@ export function Navbar() {
             <ArrowUpRight className="h-3 w-3 text-zinc-500" aria-hidden="true" />
           </a>
 
-          <a
-            href={APK_DOWNLOAD_URL}
-            target="_blank"
-            rel="noopener noreferrer"
+          <RouteLink
+            to="/instalacja"
             className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold tracking-tight text-black transition-all hover:bg-zinc-200 active:scale-[0.98]"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Pobierz APK</span>
-          </a>
+            <span>Pobierz</span>
+          </RouteLink>
 
           <button
             type="button"

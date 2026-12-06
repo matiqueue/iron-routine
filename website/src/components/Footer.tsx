@@ -1,6 +1,6 @@
-import { Coffee, GitBranch } from 'lucide-react';
+import { Apple, Coffee, GitBranch } from 'lucide-react';
 import {
-  APK_DOWNLOAD_URL,
+  APP_STORE_URL,
   APP_VERSION,
   BUY_ME_COFFEE_URL,
   CONTRIBUTOR_URL,
@@ -65,13 +65,20 @@ export function Footer() {
               <span>Buy Me a Coffee</span>
             </a>
             <a
-              href={APK_DOWNLOAD_URL}
+              href={APP_STORE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="rounded-xl bg-white px-3.5 py-2 font-bold text-black transition-colors hover:bg-zinc-200"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 font-bold text-black transition-colors hover:bg-zinc-200"
             >
-              Pobierz .APK
+              <Apple className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>App Store</span>
             </a>
+            <RouteLink
+              to="/instalacja"
+              className="rounded-xl border border-hairline bg-surface px-3.5 py-2 text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
+            >
+              Android / Dev
+            </RouteLink>
           </div>
         </div>
 
