@@ -14,6 +14,7 @@ export interface ParsedVoiceCommand {
   type: VoiceCommandType;
   dayId?: string;
   nickname?: string;
+  inviteCode?: string;
   rawUrl: string;
 }
 
@@ -62,12 +63,21 @@ export function parseVoiceDeepLink(rawUrl: string | null | undefined): ParsedVoi
     if (route === 'open-progress' || route === 'progress' || route === 'ranks') {
       return { type: 'open_progress', rawUrl };
     }
+    const qCodeRaw =
+      typeof parsed.queryParams?.c === 'string'
+        ? parsed.queryParams.c
+        : typeof parsed.queryParams?.code === 'string'
+        ? parsed.queryParams.code
+        : '';
+    const inviteCode = qCodeRaw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || undefined;
+
     if (
       route === 'add-friend' ||
       route === 'invite' ||
       route === 'u' ||
       cleanPath.startsWith('add-friend') ||
-      cleanPath.startsWith('invite')
+      cleanPath.startsWith('invite') ||
+      Boolean(inviteCode)
     ) {
       const qNick =
         typeof parsed.queryParams?.nick === 'string'
@@ -82,6 +92,7 @@ export function parseVoiceDeepLink(rawUrl: string | null | undefined): ParsedVoi
       return {
         type: 'add_friend',
         nickname: rawNick,
+        inviteCode,
         rawUrl,
       };
     }

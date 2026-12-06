@@ -925,9 +925,6 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
               ? t('highFiveStreakMany', { count: liveCheerStreak })
               : t('highFiveStreakStart')}
           </Text>
-          {liveCheerStreak > 0 && liveCheeredToday ? (
-            <Ionicons name="checkmark-circle" size={13} color="#10B981" />
-          ) : null}
         </View>
 
         {friend.statusNote ? (
@@ -1039,34 +1036,29 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
           </View>
         </View>
 
-        {/* Stat Card #1: Head-to-Head Duel Arena (edge-to-edge unclipped architectural backdrop) */}
+        {/* Stat #1: Head-to-Head Duel Arena (open canvas, integrated cleanly with background) */}
         <View
           style={[
             styles.vsArenaCard,
             {
-              backgroundColor: arenaCardBg,
-              borderColor: surfaceTileBorder,
+              backgroundColor: 'transparent',
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: theme.hairline,
             },
           ]}
         >
           <View style={styles.arenaBgLayer} pointerEvents="none">
             <Svg width="100%" height="100%" viewBox="0 0 360 220" preserveAspectRatio="none">
               <Defs>
-                <LinearGradient id={`duel_base_${uid}`} x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#0B1322' : '#EAF3FE'} stopOpacity={1} />
-                  <Stop offset="50%" stopColor={isDark ? '#0D131F' : '#F5F9FE'} stopOpacity={1} />
-                  <Stop offset="100%" stopColor={isDark ? '#11131D' : '#F3F1FB'} stopOpacity={1} />
-                </LinearGradient>
                 <RadialGradient id={`duel_l_${uid}`} cx="16%" cy="22%" r="58%">
-                  <Stop offset="0%" stopColor="#38BDF8" stopOpacity={isDark ? 0.28 : 0.2} />
+                  <Stop offset="0%" stopColor="#38BDF8" stopOpacity={isDark ? 0.16 : 0.12} />
                   <Stop offset="100%" stopColor="#38BDF8" stopOpacity={0} />
                 </RadialGradient>
                 <RadialGradient id={`duel_r_${uid}`} cx="84%" cy="22%" r="58%">
-                  <Stop offset="0%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.28 : 0.18} />
+                  <Stop offset="0%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.16 : 0.11} />
                   <Stop offset="100%" stopColor={rankMeta.color} stopOpacity={0} />
                 </RadialGradient>
               </Defs>
-              <Rect x="0" y="0" width="360" height="220" fill={`url(#duel_base_${uid})`} />
               <Rect x="0" y="0" width="360" height="220" fill={`url(#duel_l_${uid})`} />
               <Rect x="0" y="0" width="360" height="220" fill={`url(#duel_r_${uid})`} />
               {/* Architectural precision lines & center duel split */}
@@ -1088,15 +1080,6 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                 stroke={isDark ? '#FFFFFF' : '#0F172A'}
                 strokeOpacity={isDark ? 0.05 : 0.045}
                 strokeWidth="1"
-              />
-              <Line
-                x1="0"
-                y1="1"
-                x2="360"
-                y2="1"
-                stroke={isDark ? '#FFFFFF' : '#FFFFFF'}
-                strokeOpacity={isDark ? 0.12 : 0.85}
-                strokeWidth="1.5"
               />
             </Svg>
           </View>
@@ -1149,13 +1132,12 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
           />
         </View>
 
-        {/* Stat Card #2: 5-Axis Animated Radar Spider Chart + Rich Matching Architectural Backdrop */}
+        {/* Stat #2: 5-Axis Animated Radar Spider Chart (open canvas, integrated cleanly with background) */}
         <View
           style={[
             styles.vsArenaCard,
             {
-              backgroundColor: arenaCardBg,
-              borderColor: surfaceTileBorder,
+              backgroundColor: 'transparent',
               marginBottom: 0,
             },
           ]}
@@ -1163,22 +1145,16 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
           <View style={styles.arenaBgLayer} pointerEvents="none">
             <Svg width="100%" height="100%" viewBox="0 0 360 320" preserveAspectRatio="none">
               <Defs>
-                <LinearGradient id={`rad_bg_base_${uid}`} x1="0" y1="0" x2="1" y2="1">
-                  <Stop offset="0%" stopColor={isDark ? '#0D1320' : '#F1F6FE'} stopOpacity={1} />
-                  <Stop offset="55%" stopColor={isDark ? '#0B101A' : '#F7FAFE'} stopOpacity={1} />
-                  <Stop offset="100%" stopColor={isDark ? '#101522' : '#EEF4FC'} stopOpacity={1} />
-                </LinearGradient>
                 <RadialGradient id={`rad_glow_c_${uid}`} cx="50%" cy="38%" r="54%">
-                  <Stop offset="0%" stopColor="#38BDF8" stopOpacity={isDark ? 0.16 : 0.12} />
-                  <Stop offset="65%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.08 : 0.06} />
+                  <Stop offset="0%" stopColor="#38BDF8" stopOpacity={isDark ? 0.12 : 0.08} />
+                  <Stop offset="65%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.06 : 0.04} />
                   <Stop offset="100%" stopColor="#38BDF8" stopOpacity={0} />
                 </RadialGradient>
                 <RadialGradient id={`rad_glow_br_${uid}`} cx="90%" cy="88%" r="48%">
-                  <Stop offset="0%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.18 : 0.1} />
+                  <Stop offset="0%" stopColor={rankMeta.color} stopOpacity={isDark ? 0.12 : 0.07} />
                   <Stop offset="100%" stopColor={rankMeta.color} stopOpacity={0} />
                 </RadialGradient>
               </Defs>
-              <Rect x="0" y="0" width="360" height="320" fill={`url(#rad_bg_base_${uid})`} />
               <Rect x="0" y="0" width="360" height="320" fill={`url(#rad_glow_c_${uid})`} />
               <Rect x="0" y="0" width="360" height="320" fill={`url(#rad_glow_br_${uid})`} />
               <Line
@@ -1189,15 +1165,6 @@ export const FriendProfileModal: React.FC<FriendProfileModalProps> = ({
                 stroke={isDark ? '#FFFFFF' : '#0F172A'}
                 strokeOpacity={isDark ? 0.035 : 0.035}
                 strokeWidth="1"
-              />
-              <Line
-                x1="0"
-                y1="1"
-                x2="360"
-                y2="1"
-                stroke="#FFFFFF"
-                strokeOpacity={isDark ? 0.11 : 0.85}
-                strokeWidth="1.5"
               />
             </Svg>
           </View>
@@ -1661,8 +1628,6 @@ const styles = StyleSheet.create({
   },
   arenaBgLayer: {
     ...StyleSheet.absoluteFill,
-    borderRadius: 20,
-    overflow: 'hidden',
   },
   sectionBlock: {
     marginBottom: 20,
@@ -1686,12 +1651,9 @@ const styles = StyleSheet.create({
   },
   vsArenaCard: {
     position: 'relative',
-    overflow: 'hidden',
-    borderRadius: 20,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 16,
-    paddingHorizontal: 14,
-    marginBottom: 12,
+    paddingVertical: 18,
+    paddingHorizontal: 4,
+    marginBottom: 6,
   },
   vsCrestsRow: {
     flexDirection: 'row',

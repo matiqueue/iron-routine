@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { sendApnsNotification } from './apns.js';
 import { getCloudUser } from './cloudStore.js';
 import { ensureSchema, getSql } from './db.js';
 
@@ -135,6 +136,23 @@ function computeStreakFromDaySet(
   return { streakDays, cheeredToday: hasTodayOrAhead };
 }
 
+export async function recordPairInteractionDay(
+  userA: string,
+  userB: string,
+  rawDayKey?: string | null
+): Promise<void> {
+  if (!userA || !userB || userA === userB) return;
+  await ensureSchema();
+  const sql = getSql();
+  const pk = pairKeyFor(userA, userB);
+  const dkey = sanitizeDayKey(rawDayKey) || new Date().toISOString().slice(0, 10);
+  await sql`
+    INSERT INTO pair_interaction_days (pair_key, day_key, updated_at)
+    VALUES (${pk}, ${dkey}, NOW())
+    ON CONFLICT (pair_key, day_key) DO UPDATE SET updated_at = NOW()
+  `;
+}
+
 export async function getPairCheerStreak(
   userId: string,
   friendId: string,
@@ -142,12 +160,19 @@ export async function getPairCheerStreak(
 ): Promise<{ streakDays: number; cheeredToday: boolean }> {
   await ensureSchema();
   const sql = getSql();
+  const pk = pairKeyFor(userId, friendId);
   const rows: any[] = await sql`
+    SELECT DISTINCT day_key AS dkey FROM pair_interaction_days WHERE pair_key = ${pk}
+    UNION
     SELECT DISTINCT
       COALESCE(day_key, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')) AS dkey
     FROM cheer_bursts
     WHERE (from_user_id = ${userId} AND to_user_id = ${friendId})
        OR (from_user_id = ${friendId} AND to_user_id = ${userId})
+    UNION
+    SELECT DISTINCT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS dkey
+    FROM chat_messages
+    WHERE pair_key = ${pk}
   `;
   const daySet = new Set<string>();
   for (const r of rows) {
@@ -164,27 +189,58 @@ async function getCheerStreaksForFriends(
   const out: Record<string, { streakDays: number; cheeredToday: boolean }> = {};
   if (friendIds.length === 0) return out;
   const sql = getSql();
-  const rows: any[] = await sql`
-    SELECT
-      CASE WHEN from_user_id = ${userId} THEN to_user_id ELSE from_user_id END AS friend_id,
-      COALESCE(day_key, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')) AS dkey
-    FROM cheer_bursts
-    WHERE (from_user_id = ${userId} AND to_user_id = ANY(${friendIds}::text[]))
-       OR (to_user_id = ${userId} AND from_user_id = ANY(${friendIds}::text[]))
-    GROUP BY 1, 2
-  `;
+  const pairKeys = friendIds.map((fid) => pairKeyFor(userId, fid));
+  const friendByPair = new Map<string, string>();
+  for (const fid of friendIds) {
+    friendByPair.set(pairKeyFor(userId, fid), fid);
+  }
+
+  const [cheerRows, interactionRows, chatRows] = await Promise.all([
+    sql`
+      SELECT
+        CASE WHEN from_user_id = ${userId} THEN to_user_id ELSE from_user_id END AS friend_id,
+        COALESCE(day_key, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')) AS dkey
+      FROM cheer_bursts
+      WHERE (from_user_id = ${userId} AND to_user_id = ANY(${friendIds}::text[]))
+         OR (to_user_id = ${userId} AND from_user_id = ANY(${friendIds}::text[]))
+      GROUP BY 1, 2
+    `,
+    sql`
+      SELECT pair_key, day_key AS dkey
+      FROM pair_interaction_days
+      WHERE pair_key = ANY(${pairKeys}::text[])
+    `,
+    sql`
+      SELECT pair_key, TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS dkey
+      FROM chat_messages
+      WHERE pair_key = ANY(${pairKeys}::text[])
+      GROUP BY 1, 2
+    `,
+  ]);
+
   const byFriend = new Map<string, Set<string>>();
-  for (const r of rows) {
-    const fid = String(r.friend_id || '');
-    const dk = String(r.dkey || '');
-    if (!fid || !dk) continue;
+  const addDay = (fid: string, dk: string) => {
+    if (!fid || !dk) return;
     let set = byFriend.get(fid);
     if (!set) {
       set = new Set<string>();
       byFriend.set(fid, set);
     }
     set.add(dk);
+  };
+
+  for (const r of cheerRows as any[]) {
+    addDay(String(r.friend_id || ''), String(r.dkey || ''));
   }
+  for (const r of interactionRows as any[]) {
+    const fid = friendByPair.get(String(r.pair_key || ''));
+    if (fid) addDay(fid, String(r.dkey || ''));
+  }
+  for (const r of chatRows as any[]) {
+    const fid = friendByPair.get(String(r.pair_key || ''));
+    if (fid) addDay(fid, String(r.dkey || ''));
+  }
+
   for (const fid of friendIds) {
     const set = byFriend.get(fid);
     out[fid] = set ? computeStreakFromDaySet(set, referenceDayKey) : { streakDays: 0, cheeredToday: false };
@@ -440,10 +496,11 @@ export async function publishSocialProfile(params: {
     await registerUserE2eePublicKey(params.userId, String(snap.e2eePublicKey));
   }
 
-  if (snap.avatarUrl !== undefined) {
+  const safeAvatarUrl = sanitizeSocialAvatarUrl(snap.avatarUrl);
+  if (safeAvatarUrl !== undefined) {
     await sql`
       UPDATE users
-      SET avatar_url = ${snap.avatarUrl || null}, updated_at = NOW()
+      SET avatar_url = ${safeAvatarUrl}, updated_at = NOW()
       WHERE user_id = ${params.userId}
     `;
   }
@@ -472,7 +529,7 @@ export async function publishSocialProfile(params: {
     ) VALUES (
       ${params.userId},
       ${String(snap.avatarColor || '#10B981')},
-      ${snap.avatarUrl !== undefined ? snap.avatarUrl : user.avatarUrl || null},
+      ${safeAvatarUrl !== undefined ? safeAvatarUrl : user.avatarUrl || null},
       ${snap.gender === 'female' ? 'female' : 'male'},
       ${nextRank},
       ${nextPct},
@@ -492,7 +549,7 @@ export async function publishSocialProfile(params: {
     ON CONFLICT (user_id) DO UPDATE SET
       avatar_color = EXCLUDED.avatar_color,
       avatar_url = CASE
-        WHEN ${snap.avatarUrl !== undefined} THEN EXCLUDED.avatar_url
+        WHEN ${safeAvatarUrl !== undefined} THEN EXCLUDED.avatar_url
         ELSE COALESCE(athlete_profiles.avatar_url, EXCLUDED.avatar_url)
       END,
       gender = EXCLUDED.gender,
@@ -517,18 +574,66 @@ export async function publishSocialProfile(params: {
 
   if (hadPrev && showActivity && nextWorkouts > prevWorkouts) {
     const actId = `act_${crypto.randomBytes(8).toString('hex')}`;
+    const sessionSets = Number(snap.latestWorkoutSets || 0);
+    const sessionVol = Number(snap.latestWorkoutVolumeKg || 0);
+    const sessionDur = Number(snap.latestWorkoutDurationMin || 0);
+    const sessionKcal = Number(snap.latestWorkoutCalories || 0);
+    const subParts: string[] = [];
+    if (sessionSets > 0) subParts.push(`${sessionSets} serii`);
+    if (sessionVol > 0) subParts.push(`${sessionVol} kg`);
+    if (sessionDur > 0) subParts.push(`${sessionDur} min`);
+    if (sessionKcal > 0) subParts.push(`${sessionKcal} kcal`);
+    const subtitle = subParts.length > 0 ? subParts.join(' · ') : `${Number(snap.streak ?? 0)}d passy`;
+    const meta = {
+      sets: sessionSets || undefined,
+      volumeKg: sessionVol || undefined,
+      durationMinutes: sessionDur || undefined,
+      caloriesBurned: sessionKcal || undefined,
+    };
     await sql`
-      INSERT INTO social_activities (id, user_id, type, title, subtitle, rank_tier, created_at)
+      INSERT INTO social_activities (id, user_id, type, title, subtitle, rank_tier, metadata, created_at)
       VALUES (
         ${actId},
         ${params.userId},
         'workout',
         ${String(snap.latestWorkoutTitle || 'Workout')},
-        ${`${Number(snap.totalSets ?? 0)} sets · ${Number(snap.streak ?? 0)}d`},
+        ${subtitle},
         ${nextRank},
+        ${JSON.stringify(meta)}::jsonb,
         NOW()
       )
     `;
+  }
+
+  const latestPr = Array.isArray(snap.recentPrs) ? snap.recentPrs[0] : null;
+  if (hadPrev && showActivity && latestPr?.exerciseName && latestPr?.weight > 0) {
+    const prTitle = `${latestPr.exerciseName} · ${latestPr.weight} kg × ${latestPr.reps}`;
+    const recentPrRows: any[] = await sql`
+      SELECT id FROM social_activities
+      WHERE user_id = ${params.userId} AND type = 'pr' AND title = ${prTitle}
+        AND created_at > NOW() - INTERVAL '7 days'
+      LIMIT 1
+    `;
+    if (recentPrRows.length === 0) {
+      const prActId = `act_${crypto.randomBytes(8).toString('hex')}`;
+      await sql`
+        INSERT INTO social_activities (id, user_id, type, title, subtitle, rank_tier, metadata, created_at)
+        VALUES (
+          ${prActId},
+          ${params.userId},
+          'pr',
+          ${prTitle},
+          ${`Nowy rekord osobisty (${nextRank})`},
+          ${nextRank},
+          ${JSON.stringify({
+            weightKg: Number(latestPr.weight),
+            reps: Number(latestPr.reps),
+            exerciseName: String(latestPr.exerciseName),
+          })}::jsonb,
+          NOW()
+        )
+      `;
+    }
   }
 
   if (hadPrev && showActivity && nextRank !== prevRank && nextRank !== 'F') {
@@ -617,38 +722,52 @@ export async function getSocialHubForUser(userId: string, referenceDayKey?: stri
 
   const friendProfiles = (friendRows as any[]).map((r) => mapSocialProfileRow(r, userId));
   const friendIds = friendProfiles.map((f) => f.userId);
-  const cheerStreakMap = await getCheerStreaksForFriends(userId, friendIds, referenceDayKey);
+  const pairKeys = friendIds.map((fid) => pairKeyFor(userId, fid));
+
+  const [cheerStreakMap, lastMsgRows, unreadCountRows] = await Promise.all([
+    getCheerStreaksForFriends(userId, friendIds, referenceDayKey),
+    pairKeys.length > 0
+      ? sql`
+          SELECT DISTINCT ON (pair_key) *
+          FROM chat_messages
+          WHERE pair_key = ANY(${pairKeys}::text[])
+          ORDER BY pair_key, created_at DESC
+        `
+      : Promise.resolve([]),
+    pairKeys.length > 0
+      ? sql`
+          SELECT cm.pair_key, COUNT(*)::int AS cnt
+          FROM chat_messages cm
+          LEFT JOIN chat_read_state crs
+            ON crs.user_id = ${userId} AND crs.friend_id = cm.sender_id
+          WHERE cm.pair_key = ANY(${pairKeys}::text[])
+            AND cm.recipient_id = ${userId}
+            AND cm.created_at > COALESCE(crs.last_read_at, '1970-01-01T00:00:00Z'::timestamptz)
+          GROUP BY cm.pair_key
+        `
+      : Promise.resolve([]),
+  ]);
+
+  const lastMsgByPair: Record<string, EncryptedChatMessageRecord> = {};
+  for (const row of lastMsgRows as any[]) {
+    lastMsgByPair[String(row.pair_key)] = mapChatMessageRow(row);
+  }
+  const unreadByPair: Record<string, number> = {};
+  for (const row of unreadCountRows as any[]) {
+    unreadByPair[String(row.pair_key)] = Number(row.cnt || 0);
+  }
 
   let totalUnread = 0;
-  const friends = await Promise.all(
-    friendProfiles.map(async (fp) => {
-      const streakInfo = cheerStreakMap[fp.userId] || { streakDays: 0, cheeredToday: false };
-      fp.cheerStreakDays = streakInfo.streakDays;
-      fp.cheeredTodayWithMe = streakInfo.cheeredToday;
-      const pk = pairKeyFor(userId, fp.userId);
-      const lastRead = readMap[fp.userId] || '1970-01-01T00:00:00.000Z';
-      const [lastMsgRows, unreadRows] = await Promise.all([
-        sql`
-          SELECT * FROM chat_messages
-          WHERE pair_key = ${pk}
-          ORDER BY created_at DESC
-          LIMIT 1
-        `,
-        sql`
-          SELECT COUNT(*)::int AS cnt FROM chat_messages
-          WHERE pair_key = ${pk}
-            AND sender_id = ${fp.userId}
-            AND created_at > ${lastRead}::timestamptz
-        `,
-      ]);
-      const unreadCount = Number((unreadRows as any[])[0]?.cnt || 0);
-      totalUnread += unreadCount;
-      const lastMessage = (lastMsgRows as any[])[0]
-        ? mapChatMessageRow((lastMsgRows as any[])[0])
-        : null;
-      return { friend: fp, lastMessage, unreadCount };
-    })
-  );
+  const friends = friendProfiles.map((fp) => {
+    const streakInfo = cheerStreakMap[fp.userId] || { streakDays: 0, cheeredToday: false };
+    fp.cheerStreakDays = streakInfo.streakDays;
+    fp.cheeredTodayWithMe = streakInfo.cheeredToday;
+    const pk = pairKeyFor(userId, fp.userId);
+    const unreadCount = unreadByPair[pk] || 0;
+    totalUnread += unreadCount;
+    const lastMessage = lastMsgByPair[pk] || null;
+    return { friend: fp, lastMessage, unreadCount };
+  });
 
   friends.sort((a, b) => {
     const ta = a.lastMessage?.createdAt || a.friend.lastActiveAt || '';
@@ -656,8 +775,9 @@ export async function getSocialHubForUser(userId: string, referenceDayKey?: stri
     return tb.localeCompare(ta);
   });
 
+  const feedUserIds = [...friendIds, userId];
   const actRows: any[] =
-    friendIds.length > 0
+    feedUserIds.length > 0
       ? await sql`
           SELECT
             sa.*,
@@ -667,14 +787,14 @@ export async function getSocialHubForUser(userId: string, referenceDayKey?: stri
           FROM social_activities sa
           JOIN users u ON u.user_id = sa.user_id
           LEFT JOIN athlete_profiles ap ON ap.user_id = sa.user_id
-          WHERE sa.user_id = ANY(${friendIds}::text[])
+          WHERE sa.user_id = ANY(${feedUserIds}::text[])
           ORDER BY sa.created_at DESC
-          LIMIT 45
+          LIMIT 50
         `
       : [];
 
   const activities = actRows
-    .filter((row) => row.user_id !== userId && row.show_activity !== false)
+    .filter((row) => row.user_id === userId || row.show_activity !== false)
     .map((row) => {
       const cheeredBy: string[] = Array.isArray(row.cheered_by) ? row.cheered_by : [];
       const numericCheers = Number(row.cheers_count || 0);
@@ -689,6 +809,7 @@ export async function getSocialHubForUser(userId: string, referenceDayKey?: stri
         title: String(row.title),
         subtitle: row.subtitle || undefined,
         rankTier: row.rank_tier || undefined,
+        metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : undefined,
         createdAt: new Date(row.created_at).toISOString(),
         cheersCount: Math.max(numericCheers, cheeredBy.length),
         cheeredByMe: cheeredBy.includes(userId),
@@ -782,6 +903,11 @@ export async function searchUsersByNickPg(query: string, viewerUserId: string) {
       WHERE u.nickname IS NOT NULL
         AND u.user_id <> ${viewerUserId}
         AND LOWER(u.nickname) LIKE ${`%${q}%`}
+        AND NOT EXISTS (
+          SELECT 1 FROM blocked_users bu
+          WHERE (bu.blocker_id = ${viewerUserId} AND bu.blocked_id = u.user_id)
+             OR (bu.blocker_id = u.user_id AND bu.blocked_id = ${viewerUserId})
+        )
       ORDER BY
         CASE
           WHEN LOWER(u.nickname) = ${q} THEN 0
@@ -986,6 +1112,9 @@ export interface SharedChatThemeRecord {
   themeId: string;
   wallpaperId: string;
   customUri?: string | null;
+  bubbleStyle?: 'solid' | 'glass' | 'neon';
+  dimOpacity?: number;
+  blurCustom?: boolean;
   updatedAt?: string;
 }
 
@@ -997,7 +1126,7 @@ export async function getChatPairTheme(
   const sql = getSql();
   const pk = pairKeyFor(userId, friendId);
   const rows: any[] = await sql`
-    SELECT theme_id, wallpaper_id, custom_uri, updated_at
+    SELECT theme_id, wallpaper_id, custom_uri, options_json, updated_at
     FROM chat_pair_themes
     WHERE pair_key = ${pk}
     LIMIT 1
@@ -1005,10 +1134,15 @@ export async function getChatPairTheme(
   if (!rows[0]) {
     return { themeId: 'monochrome', wallpaperId: 'none', customUri: null };
   }
+  const opts = rows[0].options_json && typeof rows[0].options_json === 'object' ? rows[0].options_json : {};
   return {
     themeId: String(rows[0].theme_id || 'monochrome'),
     wallpaperId: String(rows[0].wallpaper_id || 'none'),
     customUri: rows[0].custom_uri ? String(rows[0].custom_uri) : null,
+    bubbleStyle:
+      opts.bubbleStyle === 'glass' || opts.bubbleStyle === 'neon' ? opts.bubbleStyle : 'solid',
+    dimOpacity: typeof opts.dimOpacity === 'number' ? opts.dimOpacity : undefined,
+    blurCustom: typeof opts.blurCustom === 'boolean' ? opts.blurCustom : undefined,
     updatedAt: rows[0].updated_at ? new Date(rows[0].updated_at).toISOString() : undefined,
   };
 }
@@ -1016,7 +1150,14 @@ export async function getChatPairTheme(
 export async function saveChatPairTheme(
   userId: string,
   friendId: string,
-  params: { themeId: string; wallpaperId: string; customUri?: string | null }
+  params: {
+    themeId: string;
+    wallpaperId: string;
+    customUri?: string | null;
+    bubbleStyle?: string;
+    dimOpacity?: number;
+    blurCustom?: boolean;
+  }
 ): Promise<SharedChatThemeRecord> {
   await ensureSchema();
   const sql = getSql();
@@ -1027,25 +1168,69 @@ export async function saveChatPairTheme(
     params.customUri && String(params.customUri).length <= 800_000
       ? String(params.customUri)
       : null;
+  const optionsObj = {
+    bubbleStyle:
+      params.bubbleStyle === 'glass' || params.bubbleStyle === 'neon'
+        ? params.bubbleStyle
+        : 'solid',
+    dimOpacity:
+      typeof params.dimOpacity === 'number'
+        ? Math.max(0.15, Math.min(0.85, Number(params.dimOpacity.toFixed(2))))
+        : 0.48,
+    blurCustom: Boolean(params.blurCustom),
+  };
 
   const rows: any[] = await sql`
-    INSERT INTO chat_pair_themes (pair_key, theme_id, wallpaper_id, custom_uri, updated_by, updated_at)
-    VALUES (${pk}, ${cleanTheme}, ${cleanWallpaper}, ${cleanCustom}, ${userId}, NOW())
+    INSERT INTO chat_pair_themes (pair_key, theme_id, wallpaper_id, custom_uri, options_json, updated_by, updated_at)
+    VALUES (${pk}, ${cleanTheme}, ${cleanWallpaper}, ${cleanCustom}, ${JSON.stringify(optionsObj)}::jsonb, ${userId}, NOW())
     ON CONFLICT (pair_key) DO UPDATE SET
       theme_id = EXCLUDED.theme_id,
       wallpaper_id = EXCLUDED.wallpaper_id,
       custom_uri = EXCLUDED.custom_uri,
+      options_json = EXCLUDED.options_json,
       updated_by = EXCLUDED.updated_by,
       updated_at = NOW()
-    RETURNING theme_id, wallpaper_id, custom_uri, updated_at
+    RETURNING theme_id, wallpaper_id, custom_uri, options_json, updated_at
   `;
   const r = rows[0];
+  const savedOpts = r.options_json && typeof r.options_json === 'object' ? r.options_json : optionsObj;
   return {
     themeId: String(r.theme_id || 'monochrome'),
     wallpaperId: String(r.wallpaper_id || 'none'),
     customUri: r.custom_uri ? String(r.custom_uri) : null,
+    bubbleStyle: savedOpts.bubbleStyle || 'solid',
+    dimOpacity: typeof savedOpts.dimOpacity === 'number' ? savedOpts.dimOpacity : undefined,
+    blurCustom: typeof savedOpts.blurCustom === 'boolean' ? savedOpts.blurCustom : undefined,
     updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : undefined,
   };
+}
+
+function sanitizeSocialAvatarUrl(raw: unknown): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('https://') && trimmed.length <= 2048) {
+    return trimmed;
+  }
+  if (
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed) &&
+    trimmed.length <= 180_000
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export async function unregisterUserPushToken(userId: string, token?: string): Promise<void> {
+  await ensureSchema();
+  const sql = getSql();
+  const cleanToken = String(token || '').trim();
+  if (cleanToken) {
+    await sql`DELETE FROM push_tokens WHERE user_id = ${userId} AND token = ${cleanToken}`;
+  } else {
+    await sql`DELETE FROM push_tokens WHERE user_id = ${userId}`;
+  }
 }
 
 export async function saveUserPushToken(
@@ -1069,6 +1254,7 @@ export async function saveUserPushToken(
 export async function sendPushNotificationToUser(params: {
   recipientUserId: string;
   title: string;
+  subtitle?: string;
   body: string;
   data?: Record<string, unknown>;
 }): Promise<void> {
@@ -1080,35 +1266,57 @@ export async function sendPushNotificationToUser(params: {
     `;
     if (rows.length === 0) return;
 
-    const tokens = rows.map((r) => String(r.token)).filter(Boolean);
-    if (tokens.length === 0) return;
+    const allTokens = rows.map((r) => String(r.token)).filter(Boolean);
+    if (allTokens.length === 0) return;
 
-    const messages = tokens.map((token) => ({
-      to: token,
-      sound: 'default',
-      title: params.title,
-      body: params.body,
-      data: params.data || {},
-    }));
-
-    const res = await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Accept-encoding': 'gzip, deflate',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(messages),
-    });
-
-    const json: any = await res.json().catch(() => null);
-    const tickets: any[] = Array.isArray(json?.data) ? json.data : [];
+    const expoTokens = allTokens.filter((t) => t.startsWith('ExponentPushToken[') || t.startsWith('ExpoPushToken['));
+    const apnsTokens = allTokens.filter((t) => /^[a-f0-9]{64}$/i.test(t));
     const staleTokens: string[] = [];
-    tickets.forEach((ticket, idx) => {
-      if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered' && tokens[idx]) {
-        staleTokens.push(tokens[idx]);
-      }
-    });
+
+    if (expoTokens.length > 0) {
+      const messages = expoTokens.map((token) => ({
+        to: token,
+        sound: 'default',
+        title: params.title,
+        subtitle: params.subtitle,
+        body: params.body,
+        data: params.data || {},
+      }));
+      const res = await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Accept-encoding': 'gzip, deflate',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(messages),
+      });
+      const json: any = await res.json().catch(() => null);
+      const tickets: any[] = Array.isArray(json?.data) ? json.data : [];
+      tickets.forEach((ticket, idx) => {
+        if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered' && expoTokens[idx]) {
+          staleTokens.push(expoTokens[idx]);
+        }
+      });
+    }
+
+    if (apnsTokens.length > 0) {
+      await Promise.all(
+        apnsTokens.map(async (tok) => {
+          const result = await sendApnsNotification({
+            deviceToken: tok,
+            title: params.title,
+            subtitle: params.subtitle,
+            body: params.body,
+            data: params.data,
+          });
+          if (result === 'unregister') {
+            staleTokens.push(tok);
+          }
+        })
+      );
+    }
+
     if (staleTokens.length > 0) {
       await sql`
         DELETE FROM push_tokens

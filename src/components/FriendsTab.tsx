@@ -32,9 +32,11 @@ import { RANK_TIER_MAP } from '../data/muscleMap';
 import {
   buildAndPublishSocialProfile,
   claimNicknameInCloud,
+  createInviteToken,
   fetchSocialHub,
   getCachedSocialHub,
   prefetchRecentChats,
+  redeemInviteToken,
   removeFriend,
   respondToFriendRequest,
   searchUsersByNickname,
@@ -71,6 +73,8 @@ import { StatusPickerModal } from './StatusPickerModal';
 import { FriendProfileModal } from './FriendProfileModal';
 import { FriendChatModal } from './FriendChatModal';
 import { HighFiveSpamButton } from './HighFiveSpamButton';
+import { CrewActivityBoard } from './friends/CrewActivityBoard';
+import { FriendQrInviteModal } from './friends/FriendQrInviteModal';
 
 type FriendsSubTab = 'chats' | 'feed' | 'rank' | 'add';
 type LeaderboardMetric = 'rank' | 'streak' | 'workouts';
@@ -78,9 +82,10 @@ type LeaderboardMetric = 'rank' | 'streak' | 'workouts';
 interface FriendsTabProps {
   activeProfile: UserProfile;
   onProfileUpdated: (updated: UserProfile) => void;
+  onHubUpdated?: (hub: SocialHubData) => void;
   onUnreadCountChanged?: (count: number) => void;
   onDataImported?: () => Promise<void> | void;
-  pendingInviteNick?: { nick: string; seq: number } | null;
+  pendingInviteNick?: { nick?: string; code?: string; seq: number } | null;
   pendingChatFriend?: { friendId: string; seq: number } | null;
   onActiveChatFriendChanged?: (friendId: string | null) => void;
   onCheerBursts?: (bursts: PendingCheerBurst[]) => void;
@@ -109,6 +114,7 @@ const SUB_TABS: Array<{
 export const FriendsTab: React.FC<FriendsTabProps> = ({
   activeProfile,
   onProfileUpdated,
+  onHubUpdated,
   onUnreadCountChanged,
   onDataImported,
   pendingInviteNick,
@@ -139,7 +145,9 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
   const [refreshing, setRefreshing] = useState(false);
 
   const [showStatusPicker, setShowStatusPicker] = useState(false);
+  const [showQrInvite, setShowQrInvite] = useState(false);
   const [leaderboardMetric, setLeaderboardMetric] = useState<LeaderboardMetric>('rank');
+  const handledInviteSeqRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -237,6 +245,8 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
   );
 
   const hasLoadedHubRef = useRef(false);
+  const onHubUpdatedRef = useRef(onHubUpdated);
+  onHubUpdatedRef.current = onHubUpdated;
   const onUnreadRef = useRef(onUnreadCountChanged);
   onUnreadRef.current = onUnreadCountChanged;
   const onCheerBurstsRef = useRef(onCheerBursts);
@@ -277,6 +287,7 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
       if (res.ok && res.hub) {
         hasLoadedHubRef.current = true;
         setHub(res.hub);
+        onHubUpdatedRef.current?.(res.hub);
         onUnreadRef.current?.(res.hub.totalUnread || 0);
         if (res.hub.pendingCheerBursts && res.hub.pendingCheerBursts.length > 0) {
           onCheerBurstsRef.current?.(res.hub.pendingCheerBursts);
@@ -336,14 +347,6 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
       const session = res.session;
       setCloudSession(session);
 
-      if (activeProfile.nickname) {
-        await claimNicknameInCloud({
-          nickname: activeProfile.nickname,
-          displayName: activeProfile.name,
-          enforceCooldown: false,
-        }).catch(() => {});
-      }
-
       const updated = await updateProfile(
         activeProfile.id,
         {
@@ -354,10 +357,22 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
         { skipCloudSync: true }
       );
       onProfileUpdated(updated);
-      await pushProfileToCloud(updated.id).catch(() => {});
-      await loadSocialState(true);
       triggerNotificationHaptic('success');
 
+      const finishKeepLocalAndPush = async () => {
+        if (activeProfile.nickname) {
+          await claimNicknameInCloud({
+            nickname: activeProfile.nickname,
+            displayName: activeProfile.name,
+            enforceCooldown: false,
+          }).catch(() => {});
+        }
+        await pushProfileToCloud(updated.id, { force: true }).catch(() => {});
+        await loadSocialState(true);
+      };
+
+      // CRITICAL: Check for an existing cloud backup BEFORE pushing local profile so we NEVER overwrite
+      // an existing athlete's cloud data on reinstall / new device sign-in.
       if (!res.isNewAccount && session.backupSummary) {
         Alert.alert(
           t('accountConnectedTitle'),
@@ -367,7 +382,13 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
             prs: session.backupSummary.prsCount,
           }),
           [
-            { text: t('keepCurrentBtn'), style: 'cancel' },
+            {
+              text: t('keepCurrentBtn'),
+              style: 'cancel',
+              onPress: () => {
+                void finishKeepLocalAndPush();
+              },
+            },
             {
               text: t('restoreFromCloudBtn'),
               onPress: async () => {
@@ -376,10 +397,13 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
                   onProfileUpdated(pulled.profile);
                   await onDataImported?.();
                 }
+                await loadSocialState(false);
               },
             },
           ]
         );
+      } else {
+        await finishKeepLocalAndPush();
       }
     } catch (e: any) {
       Alert.alert(t('cloudAuthTitle'), e?.message || t('cloudConnectNetworkError'));
@@ -481,11 +505,17 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
     }
   };
 
-  const handleShareMyNick = () => {
+  const handleShareMyNick = async () => {
     const nick = hub.myProfile?.nickname || activeProfile.nickname;
     if (!nick) return;
     triggerSelectionHaptic();
-    const inviteUrl = `https://iron-routine-app.vercel.app/invite?nick=${encodeURIComponent(nick)}`;
+    let inviteUrl = `https://iron-routine-app.vercel.app/invite?nick=${encodeURIComponent(nick)}`;
+    if (cloudSession?.token) {
+      const tokenRes = await createInviteToken('link');
+      if (tokenRes.ok && tokenRes.invite?.url) {
+        inviteUrl = tokenRes.invite.url;
+      }
+    }
     Share.share({
       message: t('friendsInviteShareMsg', { nick, url: inviteUrl }),
       url: inviteUrl,
@@ -494,6 +524,47 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
 
   useEffect(() => {
     if (!pendingInviteNick?.seq) return;
+    if (handledInviteSeqRef.current === pendingInviteNick.seq) return;
+    handledInviteSeqRef.current = pendingInviteNick.seq;
+
+    const code = (pendingInviteNick.code || '').trim();
+    if (code) {
+      switchSubTab('chats');
+      void (async () => {
+        const res = await redeemInviteToken(code);
+        if (res.ok && res.friend) {
+          triggerNotificationHaptic('success');
+          await loadSocialState(false);
+          const addedFriend = res.friend;
+          Alert.alert(
+            t('inviteAcceptedToastTitle'),
+            t('inviteAcceptedToastBody', { nick: addedFriend.nickname }),
+            [
+              { text: t('close'), style: 'cancel' },
+              {
+                text: t('inviteOpenChatBtn'),
+                onPress: () => {
+                  setActiveChatFriend(addedFriend);
+                },
+              },
+            ]
+          );
+          return;
+        }
+        switchSubTab('add');
+        const fallbackNick = sanitizeNicknameInput(pendingInviteNick.nick || '');
+        if (fallbackNick) {
+          setSearchQuery(fallbackNick);
+          setIsSearching(true);
+          searchUsersByNickname(fallbackNick)
+            .then((sRes) => setSearchResults(sRes.results))
+            .finally(() => setIsSearching(false));
+        }
+        Alert.alert(t('friendsQrOrLinkErrorTitle' as any) || 'QR / Link', res.error || t('qrExpiredError'));
+      })();
+      return;
+    }
+
     switchSubTab('add');
     const clean = sanitizeNicknameInput(pendingInviteNick.nick || '');
     if (!clean) return;
@@ -506,7 +577,7 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
       .finally(() => {
         setIsSearching(false);
       });
-  }, [pendingInviteNick?.seq, pendingInviteNick?.nick, switchSubTab]);
+  }, [pendingInviteNick?.seq, pendingInviteNick?.code, pendingInviteNick?.nick, loadSocialState, switchSubTab, t]);
 
   useEffect(() => {
     if (!pendingChatFriend?.seq || !pendingChatFriend.friendId) return;
@@ -637,6 +708,24 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
           </View>
 
           <View style={styles.headerRightPills}>
+            {isCloudLoggedIn && (
+              <TouchableOpacity
+                onPress={() => {
+                  triggerSelectionHaptic();
+                  setShowQrInvite(true);
+                }}
+                activeOpacity={0.8}
+                style={[
+                  styles.qrHeaderBtn,
+                  {
+                    backgroundColor: `${friendsBackdropColors.top}18`,
+                    borderColor: `${friendsBackdropColors.top}55`,
+                  },
+                ]}
+              >
+                <Ionicons name="qr-code-outline" size={16} color={friendsBackdropColors.top} />
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               onPress={handleShareMyNick}
               activeOpacity={0.8}
@@ -1029,106 +1118,18 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
                ===================================================== */}
             {subTab === 'feed' && (
               <View style={styles.subSection}>
-                {friendActivities.length === 0 ? (
-                  <View
-                    style={[
-                      styles.emptyCard,
-                      {
-                        backgroundColor: isDark ? 'rgba(24,24,28,0.72)' : 'rgba(255,255,255,0.85)',
-                        borderColor: theme.border,
-                      },
-                    ]}
-                  >
-                    <Ionicons name="flame-outline" size={30} color="#F59E0B" />
-                    <Text style={[styles.emptyTitle, { color: theme.text }]}>
-                      {t('friendsFeedEmptyTitle')}
-                    </Text>
-                    <Text style={[styles.emptyBody, { color: theme.textSecondary }]}>
-                      {t('friendsFeedEmptyBody')}
-                    </Text>
-                  </View>
-                ) : (
-                  friendActivities.map((act) => {
-                    const handleOpenActorProfile = () => {
-                      const matched = hub.friends.find((f) => f.friend.userId === act.userId)?.friend;
-                      const fallbackProfile: FriendProfileSummary = matched || {
-                        userId: act.userId,
-                        nickname: act.nickname,
-                        displayName: act.displayName,
-                        avatarColor: act.avatarColor,
-                        avatarUrl: act.avatarUrl,
-                        overallRank: act.rankTier || 'F',
-                        overallProgressPct: 0,
-                        balanceScorePct: 100,
-                        streak: 0,
-                        totalWorkouts: 0,
-                        totalSets: 0,
-                        weeklyWorkouts: 0,
-                        topMuscles: [],
-                        recentPrs: [],
-                        cheersCount: act.cheersCount || 0,
-                        cheeredByMe: act.cheeredByMe,
-                        lastActiveAt: act.createdAt,
-                      };
-                      triggerSelectionHaptic();
-                      setSelectedProfileFriend(fallbackProfile);
-                    };
-
-                    return (
-                      <View
-                        key={act.id}
-                        style={[
-                          styles.feedCard,
-                          {
-                            backgroundColor: isDark ? 'rgba(24,24,28,0.8)' : 'rgba(255,255,255,0.9)',
-                            borderColor: theme.border,
-                          },
-                        ]}
-                      >
-                        <TouchableOpacity
-                          style={styles.feedAuthorTapZone}
-                          onPress={handleOpenActorProfile}
-                          activeOpacity={0.78}
-                        >
-                          <UserAvatarBadge
-                            avatarUrl={act.avatarUrl}
-                            displayName={act.displayName}
-                            avatarColor={act.avatarColor}
-                            rank={act.rankTier || 'F'}
-                            size={38}
-                            showRankDot
-                          />
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <View style={styles.feedTopRow}>
-                              <Text style={[styles.feedAuthor, { color: theme.text }]} numberOfLines={1}>
-                                {act.displayName}
-                              </Text>
-                              <Text style={[styles.feedHandle, { color: '#10B981' }]}>
-                                @{act.nickname}
-                              </Text>
-                              <Text style={[styles.timeText, { color: theme.textMuted }]}>
-                                {formatRelativeTime(act.createdAt)}
-                              </Text>
-                            </View>
-                            <Text style={[styles.feedTitle, { color: theme.text }]}>{act.title}</Text>
-                            {act.subtitle ? (
-                              <Text style={[styles.feedSub, { color: theme.textSecondary }]}>
-                                {act.subtitle}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </TouchableOpacity>
-                        <HighFiveSpamButton
-                          targetUserId={act.userId}
-                          activityId={act.id}
-                          initialCount={act.cheersCount || 0}
-                          cheeredByMe={act.cheeredByMe}
-                          compact
-                        />
-                      </View>
-                    );
-                  })
-                )}
+                <CrewActivityBoard
+                  friends={hub.friends}
+                  activities={friendActivities}
+                  myUserId={myUserId}
+                  formatRelativeTime={formatRelativeTime}
+                  onOpenFriendProfile={(prof) => setSelectedProfileFriend(prof)}
+                  onOpenChatWithFriend={(fr) => {
+                    switchSubTab('chats');
+                    setActiveChatFriend(fr);
+                  }}
+                  onNavigateAddFriends={() => switchSubTab('add')}
+                />
               </View>
             )}
 
@@ -1143,6 +1144,8 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
                       {t('friendsPodiumTitle')}
                     </Text>
                     <CrewPodiumStage
+                      active={isTabActive && subTab === 'rank'}
+                      animKey={`${subTab}_${leaderboardMetric}_${leaderboardEntries.length}`}
                       entries={leaderboardEntries.slice(0, 3).map((e) => ({
                         profile: e.profile,
                         isMe: e.isMe,
@@ -1274,6 +1277,46 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
                ===================================================== */}
             {subTab === 'add' && (
               <View style={styles.subSection}>
+                {/* Quick QR & Instant-Accept Invite Row */}
+                <View style={styles.quickInviteRow}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setShowQrInvite(true);
+                    }}
+                    activeOpacity={0.85}
+                    style={[
+                      styles.quickInviteBtn,
+                      {
+                        backgroundColor: isDark ? 'rgba(168,85,247,0.16)' : 'rgba(168,85,247,0.1)',
+                        borderColor: 'rgba(168,85,247,0.4)',
+                      },
+                    ]}
+                  >
+                    <Ionicons name="qr-code-outline" size={18} color="#A855F7" />
+                    <Text style={[styles.quickInviteText, { color: '#A855F7' }]}>
+                      {t('qrInviteBtn')}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={handleShareMyNick}
+                    activeOpacity={0.85}
+                    style={[
+                      styles.quickInviteBtn,
+                      {
+                        backgroundColor: isDark ? 'rgba(16,185,129,0.16)' : 'rgba(16,185,129,0.1)',
+                        borderColor: 'rgba(16,185,129,0.4)',
+                      },
+                    ]}
+                  >
+                    <Ionicons name="share-social-outline" size={18} color="#10B981" />
+                    <Text style={[styles.quickInviteText, { color: '#10B981' }]}>
+                      {t('shareInstantLinkBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 {/* Search Bar by @nick */}
                 <View
                   style={[
@@ -1564,6 +1607,12 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({
           onSaveStatus={handleSetStatusPreset}
         />
       )}
+
+      <FriendQrInviteModal
+        visible={showQrInvite}
+        myNickname={myNick}
+        onClose={() => setShowQrInvite(false)}
+      />
     </View>
   );
 };
@@ -2030,5 +2079,31 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     lineHeight: 16,
     marginTop: 2,
+  },
+  qrHeaderBtn: {
+    width: 31,
+    height: 31,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickInviteRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  quickInviteBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: 15,
+    borderWidth: 1,
+  },
+  quickInviteText: {
+    fontSize: 13.5,
+    fontWeight: '800',
   },
 });

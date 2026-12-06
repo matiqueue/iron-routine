@@ -96,6 +96,23 @@ export function signCloudToken(payload: Omit<SignedTokenPayload, 'iat' | 'exp'>)
   return `ir_tok_${encoded}.${sig}`;
 }
 
+/**
+ * Sliding token refresh: if a valid session token has fewer than 30 days left,
+ * issue a fresh 90-day token so active users never abruptly hit 401 expiry.
+ */
+export function maybeRefreshCloudToken(payload: SignedTokenPayload): string | undefined {
+  const now = Math.floor(Date.now() / 1000);
+  const remainingSec = payload.exp - now;
+  if (remainingSec > 0 && remainingSec < 60 * 60 * 24 * 30) {
+    return signCloudToken({
+      userId: payload.userId,
+      email: payload.email,
+      provider: payload.provider,
+    });
+  }
+  return undefined;
+}
+
 export function verifyCloudToken(rawToken?: string | null): SignedTokenPayload | null {
   if (!rawToken || !rawToken.startsWith('ir_tok_')) return null;
   const body = rawToken.slice('ir_tok_'.length);
@@ -256,8 +273,9 @@ export async function getCloudBackupJson(userId: string): Promise<string | null>
   if (!rows[0]?.encrypted_blob) return null;
   try {
     return decryptJsonPayload(rows[0].encrypted_blob);
-  } catch {
-    return null;
+  } catch (err) {
+    console.error('CRITICAL: Failed to decrypt cloud backup for user:', userId, err);
+    throw new Error('BACKUP_DECRYPT_FAILED');
   }
 }
 
@@ -266,12 +284,24 @@ export async function saveCloudBackupJson(userId: string, backupJson: string): P
   const sql = getSql();
   const encrypted = encryptJsonPayload(backupJson);
   await sql`
-    INSERT INTO cloud_backups (user_id, encrypted_blob, updated_at)
-    VALUES (${userId}, ${JSON.stringify(encrypted)}::jsonb, NOW())
+    INSERT INTO cloud_backups (user_id, encrypted_blob, backup_version, updated_at)
+    VALUES (${userId}, ${JSON.stringify(encrypted)}::jsonb, 1, NOW())
     ON CONFLICT (user_id) DO UPDATE SET
       encrypted_blob = EXCLUDED.encrypted_blob,
+      backup_version = cloud_backups.backup_version + 1,
       updated_at = NOW()
   `;
+}
+
+export async function pruneExpiredOAuthAttempts(): Promise<void> {
+  try {
+    await ensureSchema();
+    const sql = getSql();
+    await sql`
+      DELETE FROM oauth_attempts
+      WHERE created_at < NOW() - INTERVAL '30 minutes'
+    `;
+  } catch {}
 }
 
 export async function deleteCloudUserAndBackup(userId: string): Promise<void> {

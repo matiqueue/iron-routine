@@ -15,7 +15,44 @@ import { translateText } from '../i18n/translations';
 
 const CLOUD_API_BASE = 'https://iron-routine-app.vercel.app/api/cloud';
 const CLOUD_SESSION_KEY = '@iron_routine:cloud_session_v2';
+const CLOUD_DIRTY_KEY = '@iron_routine:cloud_dirty_v1';
 const APPLE_ICLOUD_ID_KEY = '@iron_routine:apple_icloud_identity_v1';
+const SYNC_FETCH_TIMEOUT_MS = 15000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = SYNC_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function markCloudSyncDirty(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(CLOUD_DIRTY_KEY, String(Date.now()));
+  } catch {}
+}
+
+async function clearCloudSyncDirty(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(CLOUD_DIRTY_KEY);
+  } catch {}
+}
+
+async function isCloudSyncDirty(): Promise<boolean> {
+  try {
+    const val = await AsyncStorage.getItem(CLOUD_DIRTY_KEY);
+    return Boolean(val);
+  } catch {
+    return false;
+  }
+}
 
 export type CloudAuthProvider = 'apple' | 'google';
 
@@ -68,6 +105,7 @@ export async function clearStoredCloudSession(): Promise<void> {
   try {
     await deleteSecureItem(CLOUD_SESSION_KEY);
   } catch {}
+  await clearCloudSyncDirty();
 }
 
 async function getOrCreateAppleICloudIdentity(): Promise<string> {
@@ -368,10 +406,15 @@ export async function signInWithGoogleCloud(displayName?: string): Promise<Cloud
   return signInWithClerkCloud('google', displayName);
 }
 
-export async function pushProfileToCloud(profileId: string): Promise<{
+export async function pushProfileToCloud(
+  profileId: string,
+  options?: { force?: boolean }
+): Promise<{
   ok: boolean;
   syncedAt?: string;
   summary?: CloudBackupSummary;
+  conflict?: boolean;
+  sessionInvalid?: boolean;
   error?: string;
 }> {
   const session = await getStoredCloudSession();
@@ -384,17 +427,38 @@ export async function pushProfileToCloud(profileId: string): Promise<{
 
   try {
     const parsedBackup = await exportProfileBackup(profileId);
+    const expectedLastSyncedAt =
+      parsedBackup.profile?.lastCloudSyncAt || session.lastSyncedAt || undefined;
 
-    const res = await fetch(`${CLOUD_API_BASE}/sync`, {
+    const res = await fetchWithTimeout(`${CLOUD_API_BASE}/sync`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.token}`,
       },
-      body: JSON.stringify({ backup: parsedBackup }),
+      body: JSON.stringify({
+        backup: parsedBackup,
+        expectedLastSyncedAt,
+        force: options?.force === true,
+      }),
     });
 
     const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === 'SESSION_INVALID') {
+      await clearStoredCloudSession();
+      return {
+        ok: false,
+        sessionInvalid: true,
+        error: data?.error || translateText(getCurrentAppLanguage(), 'cloudErrNoAccount'),
+      };
+    }
+    if (res.status === 409 && data?.code === 'SYNC_CONFLICT') {
+      return {
+        ok: false,
+        conflict: true,
+        error: data?.error || translateText(getCurrentAppLanguage(), 'cloudErrPushFailed'),
+      };
+    }
     if (!res.ok || !data?.ok) {
       return {
         ok: false,
@@ -402,8 +466,11 @@ export async function pushProfileToCloud(profileId: string): Promise<{
       };
     }
 
+    await clearCloudSyncDirty();
+
     const updatedSession: CloudSession = {
       ...session,
+      token: typeof data.refreshedToken === 'string' ? data.refreshedToken : session.token,
       lastSyncedAt: data.syncedAt,
       backupSummary: data.summary || session.backupSummary,
     };
@@ -432,6 +499,7 @@ export async function pushProfileToCloud(profileId: string): Promise<{
       summary: data.summary,
     };
   } catch {
+    await markCloudSyncDirty();
     return {
       ok: false,
       error: translateText(getCurrentAppLanguage(), 'cloudErrPushNetwork'),
@@ -454,7 +522,7 @@ export async function pullProfileFromCloud(): Promise<{
   }
 
   try {
-    const res = await fetch(`${CLOUD_API_BASE}/sync`, {
+    const res = await fetchWithTimeout(`${CLOUD_API_BASE}/sync`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${session.token}`,
@@ -462,6 +530,13 @@ export async function pullProfileFromCloud(): Promise<{
     });
 
     const data = await res.json().catch(() => null);
+    if (res.status === 401 && data?.code === 'SESSION_INVALID') {
+      await clearStoredCloudSession();
+      return {
+        ok: false,
+        error: data?.error || translateText(getCurrentAppLanguage(), 'cloudErrNoAccount'),
+      };
+    }
     if (!res.ok || !data?.ok || !data?.backup) {
       return {
         ok: false,
@@ -488,8 +563,10 @@ export async function pullProfileFromCloud(): Promise<{
         { skipCloudSync: true }
       )) || importedProfile;
 
+    await clearCloudSyncDirty();
     await saveStoredCloudSession({
       ...session,
+      token: typeof data.refreshedToken === 'string' ? data.refreshedToken : session.token,
       lastSyncedAt: syncedAt,
     });
 
@@ -509,10 +586,12 @@ export async function pullProfileFromCloud(): Promise<{
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSyncInFlight = false;
 let autoPullInFlight = false;
+let pendingResyncProfileId: string | undefined;
+let pendingResyncNeeded = false;
 
 /**
  * Checks whether the Neon cloud backup is strictly newer than the device's lastCloudSyncAt
- * and pulls it automatically if updated remotely (e.g. from another device or server edit).
+ * using a lightweight `?meta=1` request first, and NEVER overwrites unsynced offline edits.
  */
 export async function pullIfCloudNewer(): Promise<{
   updated: boolean;
@@ -528,25 +607,86 @@ export async function pullIfCloudNewer(): Promise<{
 
   autoPullInFlight = true;
   try {
-    const [active, res] = await Promise.all([
-      getActiveProfile(),
-      fetch(`${CLOUD_API_BASE}/sync`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${session.token}`,
-        },
-      }),
-    ]);
+    const active = await getActiveProfile();
 
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.ok || !data?.backup || !data?.syncedAt) {
+    // 1. If device has unsynced local changes (e.g. finished a workout offline), push FIRST
+    // instead of letting a remote pull wipe local workouts.
+    const dirty = await isCloudSyncDirty();
+    if (dirty && active?.id) {
+      autoPullInFlight = false;
+      autoSyncInFlight = true;
+      try {
+        const pushRes = await pushProfileToCloud(active.id);
+        if (pushRes.ok || pushRes.sessionInvalid) {
+          return { updated: false };
+        }
+        // On conflict (another device wrote while we were offline), keep local data safe rather than silently wiping
+        if (pushRes.conflict) {
+          return { updated: false };
+        }
+      } finally {
+        autoSyncInFlight = false;
+      }
       return { updated: false };
     }
 
-    const remoteMs = new Date(data.syncedAt).getTime();
+    // 2. Lightweight metadata check (~120 bytes) before downloading multi-MB encrypted backup
+    const metaRes = await fetchWithTimeout(`${CLOUD_API_BASE}/sync?meta=1`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${session.token}`,
+      },
+    });
+    const metaData = await metaRes.json().catch(() => null);
+    if (metaRes.status === 401 && metaData?.code === 'SESSION_INVALID') {
+      await clearStoredCloudSession();
+      if (active?.id && active.cloudUserId) {
+        await updateProfile(
+          active.id,
+          {
+            cloudUserId: undefined,
+            cloudProvider: undefined,
+            cloudEmail: undefined,
+            lastCloudSyncAt: undefined,
+          },
+          { skipCloudSync: true }
+        ).catch(() => {});
+      }
+      return { updated: false };
+    }
+    if (!metaRes.ok || !metaData?.ok) {
+      return { updated: false };
+    }
+
+    if (typeof metaData.refreshedToken === 'string') {
+      await saveStoredCloudSession({
+        ...session,
+        token: metaData.refreshedToken,
+      });
+    }
+
+    if (!metaData.hasBackup || !metaData.syncedAt) {
+      return { updated: false };
+    }
+
+    const remoteMs = new Date(metaData.syncedAt).getTime();
     const localRef = active?.lastCloudSyncAt || session.lastSyncedAt || '';
     const localMs = localRef ? new Date(localRef).getTime() : 0;
     if (isNaN(remoteMs) || (!isNaN(localMs) && localMs > 0 && remoteMs <= localMs + 2000)) {
+      return { updated: false };
+    }
+
+    // 3. Remote is strictly newer -> download full encrypted backup and restore silently
+    const fullRes = await fetchWithTimeout(`${CLOUD_API_BASE}/sync`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${
+          typeof metaData.refreshedToken === 'string' ? metaData.refreshedToken : session.token
+        }`,
+      },
+    });
+    const data = await fullRes.json().catch(() => null);
+    if (!fullRes.ok || !data?.ok || !data?.backup || !data?.syncedAt) {
       return { updated: false };
     }
 
@@ -555,7 +695,11 @@ export async function pullIfCloudNewer(): Promise<{
       autoSyncTimer = null;
     }
 
-    const importedResult = await importProfileBackup(JSON.stringify(data.backup));
+    const importedResult = await importProfileBackup(
+      JSON.stringify(data.backup),
+      'overwrite_active',
+      { silent: true }
+    );
     const syncedAt = String(data.syncedAt);
     const updatedProfile =
       (await updateProfile(
@@ -569,8 +713,10 @@ export async function pullIfCloudNewer(): Promise<{
         { skipCloudSync: true }
       )) || importedResult.profile;
 
+    await clearCloudSyncDirty();
     await saveStoredCloudSession({
       ...session,
+      token: typeof data.refreshedToken === 'string' ? data.refreshedToken : session.token,
       lastSyncedAt: syncedAt,
     });
 
@@ -591,12 +737,24 @@ export async function pullIfCloudNewer(): Promise<{
  */
 export function scheduleAutoCloudSync(explicitProfileId?: string): void {
   if (autoPullInFlight) return;
+  void markCloudSyncDirty();
+
+  if (autoSyncInFlight) {
+    pendingResyncNeeded = true;
+    pendingResyncProfileId = explicitProfileId;
+    return;
+  }
+
   if (autoSyncTimer) {
     clearTimeout(autoSyncTimer);
   }
   autoSyncTimer = setTimeout(async () => {
     autoSyncTimer = null;
-    if (autoSyncInFlight) return;
+    if (autoSyncInFlight) {
+      pendingResyncNeeded = true;
+      pendingResyncProfileId = explicitProfileId;
+      return;
+    }
     try {
       const session = await getStoredCloudSession();
       if (!session?.token || !session?.userId) return;
@@ -611,9 +769,15 @@ export function scheduleAutoCloudSync(explicitProfileId?: string): void {
       autoSyncInFlight = true;
       await pushProfileToCloud(targetProfileId);
     } catch {
-      // Silent background sync
+      // Dirty flag remains persisted so next foreground resume retries safely
     } finally {
       autoSyncInFlight = false;
+      if (pendingResyncNeeded) {
+        const nextPid = pendingResyncProfileId;
+        pendingResyncNeeded = false;
+        pendingResyncProfileId = undefined;
+        scheduleAutoCloudSync(nextPid);
+      }
     }
   }, 1500);
 }
@@ -622,13 +786,15 @@ export async function deleteCloudAccountData(): Promise<boolean> {
   const session = await getStoredCloudSession();
   if (!session) return false;
   try {
-    const res = await fetch(`${CLOUD_API_BASE}/sync`, {
+    const res = await fetchWithTimeout(`${CLOUD_API_BASE}/sync`, {
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${session.token}`,
       },
     });
-    await clearStoredCloudSession();
+    if (res.ok || res.status === 401 || res.status === 404) {
+      await clearStoredCloudSession();
+    }
     return res.ok;
   } catch {
     return false;

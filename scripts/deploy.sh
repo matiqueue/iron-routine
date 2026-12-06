@@ -27,20 +27,34 @@ if [ ! -d "$APP_DIR" ]; then
     exit 1
 fi
 
-# Detect main app and widget provisioning profiles
+# Detect main app and widget DEVELOPMENT provisioning profiles (skip App Store / beta profiles!)
 PROFILES=$(python3 -c "
 import os, glob, subprocess, plistlib
+udid = '$UDID'
 main_p = ''
+main_exp = None
 widget_p = ''
+widget_exp = None
 for p in glob.glob(os.path.expanduser('~/Library/Developer/Xcode/UserData/Provisioning Profiles/*.mobileprovision')):
     try:
         out = subprocess.check_output(['security', 'cms', '-D', '-i', p], stderr=subprocess.DEVNULL)
         data = plistlib.loads(out)
-        aid = data.get('Entitlements', {}).get('application-identifier', '')
+        devs = data.get('ProvisionedDevices', [])
+        ents = data.get('Entitlements', {})
+        if not devs or ents.get('beta-reports-active'):
+            continue
+        if udid and udid not in devs:
+            continue
+        exp = data.get('ExpirationDate')
+        aid = ents.get('application-identifier', '')
         if aid.endswith('.com.matique.ironroutine.LiveActivity'):
-            widget_p = p
+            if widget_exp is None or (exp and exp > widget_exp):
+                widget_p = p
+                widget_exp = exp
         elif aid.endswith('.com.matique.ironroutine'):
-            main_p = p
+            if main_exp is None or (exp and exp > main_exp):
+                main_p = p
+                main_exp = exp
     except:
         pass
 print(main_p + '|' + widget_p)

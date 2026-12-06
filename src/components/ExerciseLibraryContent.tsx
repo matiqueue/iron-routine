@@ -27,6 +27,7 @@ import {
   MUSCLE_SUBGROUPS,
   resolveExerciseMuscles,
 } from '../data/muscleMap';
+import { estimateExerciseCalories } from '../utils/exerciseCalories';
 import { mergeAllExercises } from '../data/planData';
 import {
   deleteCustomExercise,
@@ -859,6 +860,17 @@ export const ExerciseLibraryContent: React.FC<ExerciseLibraryContentProps> = ({
                       <Ionicons name="timer-outline" size={12} color={theme.textMuted} />
                       <Text style={[styles.exStatText, { color: theme.textSecondary }]}>
                         {t('rest')} {ex.rest}s
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.exStatChip,
+                        { backgroundColor: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.25)' },
+                      ]}
+                    >
+                      <Ionicons name="flame-outline" size={12} color="#F59E0B" />
+                      <Text style={[styles.exStatText, { color: '#F59E0B', fontWeight: '700' }]}>
+                        {t('approxKcalPill', { kcal: estimateExerciseCalories(ex).totalKcal })}
                       </Text>
                     </View>
                   </View>

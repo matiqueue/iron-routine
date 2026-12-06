@@ -6,6 +6,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { Exercise, PRRecord, SetEntry } from '../types/workout';
 import { resolveCanonicalExerciseId } from '../data/exerciseLibrary';
 import { resolveExerciseMuscles } from '../data/muscleMap';
+import { estimateExerciseCalories } from '../utils/exerciseCalories';
 import { triggerSelectionHaptic } from '../services/haptics';
 
 interface DayExercisePreviewListProps {
@@ -75,6 +76,9 @@ export const DayExercisePreviewList: React.FC<DayExercisePreviewListProps> = ({
         const isSkipped = skippedSet.has(ex.id);
         const isCompleted = !isSkipped && doneCount >= ex.sets && ex.sets > 0;
         const pr = bestPRs[canonicalId] || bestPRs[ex.id];
+        const kcalEst = estimateExerciseCalories(ex, {
+          setLogs: loggedForEx,
+        });
         const equipment = ex.equipment ? equipmentLabel(ex.equipment) : '';
         const anatomy = resolveExerciseMuscles(ex);
         const musclesSummary = [
@@ -205,6 +209,15 @@ export const DayExercisePreviewList: React.FC<DayExercisePreviewListProps> = ({
                   <Ionicons name="timer-outline" size={12} color={theme.textMuted} />
                   <Text style={[styles.metaText, { color: theme.textMuted }]}>
                     {formatRestShort(ex.rest)}
+                  </Text>
+                </View>
+
+                <View style={[styles.dotSep, { backgroundColor: theme.border }]} />
+
+                <View style={styles.restInline}>
+                  <Ionicons name="flame-outline" size={11.5} color="#F59E0B" />
+                  <Text style={[styles.metaText, { color: '#F59E0B', fontWeight: '700' }]}>
+                    {t('approxKcalPill', { kcal: kcalEst.totalKcal })}
                   </Text>
                 </View>
 

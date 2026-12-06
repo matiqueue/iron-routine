@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,6 @@ import {
   PanResponder,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -23,7 +22,6 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import Svg, { Defs, Path, Pattern, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import {
   AudioModule,
@@ -45,6 +43,7 @@ import {
   ChatMessagePayload,
   ChatMessageType,
   FriendProfileSummary,
+  SharedChatTheme,
 } from '../types/workout';
 import {
   deleteChatMessage,
@@ -60,188 +59,24 @@ import {
 import { triggerNotificationHaptic, triggerSelectionHaptic } from '../services/haptics';
 import { base64ToBytes, bytesToBase64 } from '../utils/e2ee';
 import { UserAvatarBadge } from './UserAvatarBadge';
-import { MinimalistBackdrop } from './MinimalistBackdrop';
 import { FriendProfileModal } from './FriendProfileModal';
-
-type ChatThemeId = 'monochrome' | 'emerald' | 'royal' | 'ocean' | 'gold' | 'crimson';
-type ChatWallpaperId = 'none' | 'topography' | 'carbon_hex' | 'aurora' | 'custom';
-
-interface ChatAppearance {
-  themeId: ChatThemeId;
-  wallpaperId: ChatWallpaperId;
-  customUri?: string | null;
-}
+import {
+  appearanceSignature,
+  CHAT_THEMES,
+  CHAT_WALLPAPERS,
+  ChatAppearance,
+  ChatThemeId,
+  ChatWallpaperId,
+  DEFAULT_CHAT_APPEARANCE,
+  resolveChatTheme,
+} from './chat/chatThemes';
+import { ChatWallpaperLayer } from './chat/ChatWallpaperLayer';
+import { ChatThemeCustomizerModal } from './chat/ChatThemeCustomizerModal';
+import { ChatPhotoLightboxModal } from './chat/ChatPhotoLightboxModal';
+import { ChatAttachmentTray, ShareableWorkoutOption } from './chat/ChatAttachmentTray';
+import { SharedWorkoutPreviewModal } from './chat/SharedWorkoutPreviewModal';
 
 const CHAT_APPEARANCE_KEY_PREFIX = '@iron_routine:chat_appearance_v1_';
-
-const CHAT_THEMES: Array<{
-  id: ChatThemeId;
-  label: string;
-  accent: string;
-  outgoingDark: string;
-  outgoingLight: string;
-  outgoingTextDark: string;
-  outgoingTextLight: string;
-}> = [
-  {
-    id: 'monochrome',
-    label: 'Mono',
-    accent: '#94A3B8',
-    outgoingDark: '#F4F4F5',
-    outgoingLight: '#18181B',
-    outgoingTextDark: '#09090B',
-    outgoingTextLight: '#FFFFFF',
-  },
-  {
-    id: 'emerald',
-    label: 'Szmaragd',
-    accent: '#10B981',
-    outgoingDark: '#059669',
-    outgoingLight: '#059669',
-    outgoingTextDark: '#FFFFFF',
-    outgoingTextLight: '#FFFFFF',
-  },
-  {
-    id: 'royal',
-    label: 'Fiolet',
-    accent: '#A855F7',
-    outgoingDark: '#7C3AED',
-    outgoingLight: '#7C3AED',
-    outgoingTextDark: '#FFFFFF',
-    outgoingTextLight: '#FFFFFF',
-  },
-  {
-    id: 'ocean',
-    label: 'Błękit',
-    accent: '#38BDF8',
-    outgoingDark: '#0284C7',
-    outgoingLight: '#0284C7',
-    outgoingTextDark: '#FFFFFF',
-    outgoingTextLight: '#FFFFFF',
-  },
-  {
-    id: 'gold',
-    label: 'Złoto',
-    accent: '#F59E0B',
-    outgoingDark: '#F59E0B',
-    outgoingLight: '#D97706',
-    outgoingTextDark: '#09090B',
-    outgoingTextLight: '#FFFFFF',
-  },
-  {
-    id: 'crimson',
-    label: 'Ogień',
-    accent: '#EF4444',
-    outgoingDark: '#DC2626',
-    outgoingLight: '#DC2626',
-    outgoingTextDark: '#FFFFFF',
-    outgoingTextLight: '#FFFFFF',
-  },
-];
-
-const CHAT_WALLPAPERS: Array<{ id: ChatWallpaperId; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
-  { id: 'none', label: 'Czyste', icon: 'layers-outline' },
-  { id: 'topography', label: 'Fale', icon: 'pulse-outline' },
-  { id: 'carbon_hex', label: 'Karbon', icon: 'grid-outline' },
-  { id: 'aurora', label: 'Poświata', icon: 'sparkles-outline' },
-];
-
-const ChatWallpaperLayer: React.FC<{
-  appearance: ChatAppearance;
-  accentColor: string;
-  isDark: boolean;
-}> = React.memo(({ appearance, accentColor, isDark }) => {
-  const uid = useId().replace(/:/g, '_');
-  // Higher contrast strokes and radiant glows in light mode so wallpapers look crisp on white
-  const strokeCol = isDark ? 'rgba(255,255,255,0.11)' : 'rgba(15,23,42,0.17)';
-
-  if (appearance.wallpaperId === 'custom' && appearance.customUri) {
-    return (
-      <View style={[StyleSheet.absoluteFill, { pointerEvents: 'none' }]}>
-        <Image
-          source={{ uri: appearance.customUri }}
-          style={StyleSheet.absoluteFill}
-          resizeMode="cover"
-        />
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: isDark ? 'rgba(5,6,10,0.48)' : 'rgba(255,255,255,0.18)' },
-          ]}
-        />
-      </View>
-    );
-  }
-
-  if (appearance.wallpaperId === 'none') {
-    return (
-      <MinimalistBackdrop
-        variant="diagonal"
-        accentColor={accentColor}
-        secondaryColor={accentColor}
-        showCornerGlows={appearance.themeId !== 'monochrome'}
-      />
-    );
-  }
-
-  return (
-    <View style={[StyleSheet.absoluteFill, { pointerEvents: 'none' }]}>
-      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
-        <Defs>
-          <RadialGradient id={`wp_glow_a_${uid}`} cx="86%" cy="10%" r="68%">
-            <Stop offset="0%" stopColor={accentColor} stopOpacity={isDark ? 0.3 : 0.34} />
-            <Stop offset="100%" stopColor={accentColor} stopOpacity={0} />
-          </RadialGradient>
-          <RadialGradient id={`wp_glow_b_${uid}`} cx="14%" cy="90%" r="64%">
-            <Stop offset="0%" stopColor={accentColor} stopOpacity={isDark ? 0.22 : 0.26} />
-            <Stop offset="100%" stopColor={accentColor} stopOpacity={0} />
-          </RadialGradient>
-
-          {appearance.wallpaperId === 'topography' && (
-            <Pattern id={`wp_topo_${uid}`} width={140} height={140} patternUnits="userSpaceOnUse">
-              <Path
-                d="M 0 36 Q 35 12 70 36 T 140 36 M 0 88 Q 35 64 70 88 T 140 88"
-                fill="none"
-                stroke={strokeCol}
-                strokeWidth={1.35}
-              />
-              <Path
-                d="M 0 116 Q 35 138 70 116 T 140 116"
-                fill="none"
-                stroke={strokeCol}
-                strokeWidth={0.95}
-                strokeDasharray="4 6"
-              />
-            </Pattern>
-          )}
-
-          {appearance.wallpaperId === 'carbon_hex' && (
-            <Pattern id={`wp_hex_${uid}`} width={40} height={40} patternUnits="userSpaceOnUse">
-              <Path
-                d="M 20 2 L 38 11 L 38 29 L 20 38 L 2 29 L 2 11 Z"
-                fill="none"
-                stroke={strokeCol}
-                strokeWidth={1.15}
-              />
-            </Pattern>
-          )}
-        </Defs>
-
-        {!isDark && (
-          <Rect x={0} y={0} width="100%" height="100%" fill={accentColor} fillOpacity={0.075} />
-        )}
-        {appearance.wallpaperId === 'topography' && (
-          <Rect x={0} y={0} width="100%" height="100%" fill={`url(#wp_topo_${uid})`} />
-        )}
-        {appearance.wallpaperId === 'carbon_hex' && (
-          <Rect x={0} y={0} width="100%" height="100%" fill={`url(#wp_hex_${uid})`} />
-        )}
-        <Rect x={0} y={0} width="100%" height="100%" fill={`url(#wp_glow_a_${uid})`} />
-        <Rect x={0} y={0} width="100%" height="100%" fill={`url(#wp_glow_b_${uid})`} />
-      </Svg>
-    </View>
-  );
-});
 
 interface FriendChatModalProps {
   visible: boolean;
@@ -756,12 +591,10 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showInChatProfile, setShowInChatProfile] = useState(false);
   const [showThemeSheet, setShowThemeSheet] = useState(false);
-  const [previewPhotoUri, setPreviewPhotoUri] = useState<string | null>(null);
-  const [appearance, setAppearance] = useState<ChatAppearance>({
-    themeId: 'monochrome',
-    wallpaperId: 'none',
-    customUri: null,
-  });
+  const [draftAppearance, setDraftAppearance] = useState<ChatAppearance | null>(null);
+  const [previewPhotoMsg, setPreviewPhotoMsg] = useState<ChatMessage | null>(null);
+  const [previewWorkoutMsg, setPreviewWorkoutMsg] = useState<ChatMessage | null>(null);
+  const [appearance, setAppearance] = useState<ChatAppearance>(DEFAULT_CHAT_APPEARANCE);
   const [reactionTarget, setReactionTarget] = useState<{
     message: ChatMessage;
     rect: { x: number; y: number; width: number; height: number };
@@ -771,12 +604,11 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   const attachAnim = useRef(new Animated.Value(0)).current;
   const reactionDockAnim = useRef(new Animated.Value(0)).current;
   const sendLaunchAnim = useRef(new Animated.Value(1)).current;
+  const recStartAnim = useRef(new Animated.Value(0)).current;
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const bubbleViewRefs = useRef<Record<string, React.ComponentRef<typeof View> | null>>({});
   const stableKeyByIdRef = useRef<Map<string, string>>(new Map());
-  const themeNotifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastAnnouncedAppearanceRef = useRef<string>('');
-  const pendingThemeAnnounceRef = useRef<ChatAppearance | null>(null);
   const isPollingMessagesRef = useRef(false);
 
   // Voice recording + real-time metering state
@@ -808,7 +640,6 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   const isSendingRef = useRef<boolean>(false);
   const prevMsgCountRef = useRef<number>(0);
   const [friendLastReadAt, setFriendLastReadAt] = useState<string | null>(null);
-  const photoDragY = useRef(new Animated.Value(0)).current;
   const chatSlideX = useRef(new Animated.Value(screenWidth)).current;
   const isClosingChatRef = useRef(false);
   const onCloseRef = useRef(onClose);
@@ -819,7 +650,8 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   swipeDismissBlockedRef.current = Boolean(
     showInChatProfile ||
       showThemeSheet ||
-      previewPhotoUri ||
+      previewPhotoMsg ||
+      previewWorkoutMsg ||
       reactionTarget ||
       isRecordingMode ||
       showAttachMenu
@@ -902,52 +734,6 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
     [chatSlideX]
   );
 
-  useEffect(() => {
-    if (previewPhotoUri) {
-      photoDragY.setValue(0);
-    }
-  }, [photoDragY, previewPhotoUri]);
-
-  const photoPanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_, g) =>
-          Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx) * 1.15,
-        onPanResponderMove: (_, g) => {
-          photoDragY.setValue(g.dy);
-        },
-        onPanResponderRelease: (_, g) => {
-          if (Math.abs(g.dy) > 95 || g.vy > 0.65 || g.vy < -0.75) {
-            triggerSelectionHaptic();
-            Animated.timing(photoDragY, {
-              toValue: g.dy < 0 ? -480 : 520,
-              duration: 165,
-              useNativeDriver: true,
-            }).start(() => {
-              setPreviewPhotoUri(null);
-            });
-          } else {
-            Animated.spring(photoDragY, {
-              toValue: 0,
-              friction: 7,
-              tension: 120,
-              useNativeDriver: true,
-            }).start();
-          }
-        },
-        onPanResponderTerminate: () => {
-          Animated.spring(photoDragY, {
-            toValue: 0,
-            friction: 7,
-            tension: 120,
-            useNativeDriver: true,
-          }).start();
-        },
-      }),
-    [photoDragY]
-  );
-
   // Silently check microphone permission on chat open so hold-to-record starts instantly
   useEffect(() => {
     if (!visible) return;
@@ -992,16 +778,15 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
             themeId: (res.theme.themeId as ChatThemeId) || 'monochrome',
             wallpaperId: (res.theme.wallpaperId as ChatWallpaperId) || 'none',
             customUri: res.theme.customUri || null,
+            bubbleStyle: res.theme.bubbleStyle || 'solid',
+            dimOpacity: typeof res.theme.dimOpacity === 'number' ? res.theme.dimOpacity : 0.48,
+            blurCustom: Boolean(res.theme.blurCustom),
           };
           setAppearance((prev) => {
-            if (
-              prev.themeId === remoteAppearance.themeId &&
-              prev.wallpaperId === remoteAppearance.wallpaperId &&
-              (prev.customUri || null) === (remoteAppearance.customUri || null)
-            ) {
+            if (appearanceSignature(prev) === appearanceSignature(remoteAppearance)) {
               return prev;
             }
-            lastAnnouncedAppearanceRef.current = `${remoteAppearance.themeId}|${remoteAppearance.wallpaperId}|${remoteAppearance.customUri ? '1' : '0'}`;
+            lastAnnouncedAppearanceRef.current = appearanceSignature(remoteAppearance);
             AsyncStorage.setItem(
               `${CHAT_APPEARANCE_KEY_PREFIX}${targetFriendId}`,
               JSON.stringify(remoteAppearance)
@@ -1058,11 +843,6 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
       knownMessageIdsRef.current.clear();
       animatedIdsRef.current.clear();
       stableKeyByIdRef.current.clear();
-      if (themeNotifyTimerRef.current) {
-        clearTimeout(themeNotifyTimerRef.current);
-        themeNotifyTimerRef.current = null;
-      }
-      pendingThemeAnnounceRef.current = null;
       lastAnnouncedAppearanceRef.current = '';
       setMessages([]);
       setIsLoading(false);
@@ -1071,7 +851,8 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
       setShowAttachMenu(false);
       setShowInChatProfile(false);
       setShowThemeSheet(false);
-      setPreviewPhotoUri(null);
+      setPreviewPhotoMsg(null);
+      setPreviewWorkoutMsg(null);
       setFriendLastReadAt(null);
       setInputText('');
       setIsRecordingMode(false);
@@ -1085,7 +866,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
 
     const applyCachedSnapshot = (snap: {
       messages: ChatMessage[];
-      theme?: { themeId?: string; wallpaperId?: string; customUri?: string | null };
+      theme?: SharedChatTheme;
       friendLastReadAt?: string | null;
     }) => {
       if (cancelled) return;
@@ -1105,9 +886,12 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
           themeId: (snap.theme.themeId as ChatThemeId) || 'monochrome',
           wallpaperId: (snap.theme.wallpaperId as ChatWallpaperId) || 'none',
           customUri: snap.theme.customUri || null,
+          bubbleStyle: snap.theme.bubbleStyle || 'solid',
+          dimOpacity: typeof snap.theme.dimOpacity === 'number' ? snap.theme.dimOpacity : 0.48,
+          blurCustom: Boolean(snap.theme.blurCustom),
         };
         setAppearance(cachedAppearance);
-        lastAnnouncedAppearanceRef.current = `${cachedAppearance.themeId}|${cachedAppearance.wallpaperId}|${cachedAppearance.customUri ? '1' : '0'}`;
+        lastAnnouncedAppearanceRef.current = appearanceSignature(cachedAppearance);
       }
       setTimeout(() => {
         if (!cancelled) {
@@ -1120,19 +904,22 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
       .then((raw) => {
         if (cancelled) return;
         if (!raw) {
-          setAppearance({ themeId: 'monochrome', wallpaperId: 'none', customUri: null });
-          lastAnnouncedAppearanceRef.current = 'monochrome|none';
+          setAppearance(DEFAULT_CHAT_APPEARANCE);
+          lastAnnouncedAppearanceRef.current = appearanceSignature(DEFAULT_CHAT_APPEARANCE);
           return;
         }
         try {
           const parsed = JSON.parse(raw);
-          const loaded = {
+          const loaded: ChatAppearance = {
             themeId: parsed.themeId || 'monochrome',
             wallpaperId: parsed.wallpaperId || 'none',
             customUri: parsed.customUri || null,
+            bubbleStyle: parsed.bubbleStyle || 'solid',
+            dimOpacity: typeof parsed.dimOpacity === 'number' ? parsed.dimOpacity : 0.48,
+            blurCustom: Boolean(parsed.blurCustom),
           };
           setAppearance(loaded);
-          lastAnnouncedAppearanceRef.current = `${loaded.themeId}|${loaded.wallpaperId}|${loaded.customUri ? '1' : '0'}`;
+          lastAnnouncedAppearanceRef.current = appearanceSignature(loaded);
         } catch {}
       })
       .catch(() => {});
@@ -1205,9 +992,17 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   useEffect(() => {
     if (!isRecordingMode) {
       recPulseAnim.setValue(0);
+      recStartAnim.setValue(0);
       setVoiceIntensity(0.2);
       return;
     }
+    recStartAnim.setValue(0);
+    Animated.spring(recStartAnim, {
+      toValue: 1,
+      friction: 7,
+      tension: 135,
+      useNativeDriver: true,
+    }).start();
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(recPulseAnim, {
@@ -1251,7 +1046,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
       loop.stop();
       clearInterval(poll);
     };
-  }, [isRecordingMode, recPulseAnim, recorder]);
+  }, [isRecordingMode, recPulseAnim, recStartAnim, recorder]);
 
   const scrollToLatest = useCallback(() => {
     setTimeout(() => {
@@ -1627,17 +1422,26 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
     }
   }, [visible, isRecordingMode, handleCancelRecording]);
 
-  const handleQuickShareWorkout = () => {
+  const handleSelectShareableWorkout = (opt: ShareableWorkoutOption) => {
     if (!myProfile) return;
-    const msg = `${myProfile.displayName} · ${t('workoutsCountLabel', {
-      count: myProfile.totalWorkouts,
-    })} (${myProfile.totalSets} ${t('friendsSetsCountShort')})`;
+    const msg = `${opt.workoutName} · ${opt.completedSets}/${opt.totalSets} ${t('friendsSetsCountShort')}${
+      opt.volumeKg ? ` (${opt.volumeKg} kg)` : ''
+    }`;
     void handleSend('workout_share', msg, {
-      title: t('friendsChatSharedWorkout'),
-      subtitle: `${t('friendsStreakLabel')}: ${myProfile.streak} ${t('friendsDaysShort')}`,
-      rank: myProfile.overallRank,
-      sets: myProfile.totalSets,
+      title: opt.workoutName,
+      subtitle: opt.subtitle,
+      workoutName: opt.workoutName,
+      planName: opt.planName,
+      workoutDate: opt.workoutDate,
+      durationMinutes: opt.durationMinutes,
+      completedSets: opt.completedSets,
+      totalSets: opt.totalSets,
+      sets: opt.completedSets || opt.totalSets,
+      volumeKg: opt.volumeKg,
+      caloriesBurned: opt.caloriesBurned,
       streak: myProfile.streak,
+      rank: myProfile.overallRank,
+      exercises: opt.exercises,
     });
   };
 
@@ -1651,6 +1455,10 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
         { count: myProfile.totalWorkouts }
       )}`,
       rank: myProfile.overallRank,
+      overallProgressPct: myProfile.overallProgressPct,
+      balanceScorePct: myProfile.balanceScorePct,
+      totalWorkouts: myProfile.totalWorkouts,
+      topMuscles: myProfile.topMuscles,
     });
   };
 
@@ -1693,9 +1501,11 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
     [friend, myUserId]
   );
 
+  const displayedAppearance = draftAppearance || appearance;
+
   const activeChatTheme = useMemo(
-    () => CHAT_THEMES.find((ct) => ct.id === appearance.themeId) || CHAT_THEMES[0],
-    [appearance.themeId]
+    () => resolveChatTheme(displayedAppearance.themeId),
+    [displayedAppearance.themeId]
   );
 
   const describeAppearanceStyle = useCallback(
@@ -1714,90 +1524,39 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
     [t]
   );
 
-  const flushThemeAnnouncement = useCallback(() => {
-    if (themeNotifyTimerRef.current) {
-      clearTimeout(themeNotifyTimerRef.current);
-      themeNotifyTimerRef.current = null;
-    }
-    const next = pendingThemeAnnounceRef.current;
-    pendingThemeAnnounceRef.current = null;
-    if (!next || !friend?.userId) return;
-
-    const sig = `${next.themeId}|${next.wallpaperId}|${next.customUri ? '1' : '0'}`;
-    if (sig === lastAnnouncedAppearanceRef.current) return;
-    lastAnnouncedAppearanceRef.current = sig;
-
-    const actorName =
-      myProfile?.displayName ||
-      (myProfile?.nickname ? `@${myProfile.nickname}` : 'Athlete');
-    const styleName = describeAppearanceStyle(next);
-    const systemText = t('chatThemeChangedSystem', {
-      name: actorName,
-      style: styleName,
-    });
-
-    void handleSend('system', systemText, {
-      systemAction: 'theme_change',
-      actorName,
-      themeId: next.themeId,
-      wallpaperId: next.wallpaperId,
-    });
-  }, [describeAppearanceStyle, friend?.userId, handleSend, myProfile, t]);
-
-  const persistAppearance = useCallback(
+  const applyAndSaveAppearance = useCallback(
     (next: ChatAppearance) => {
       setAppearance(next);
-      if (friend?.userId) {
-        AsyncStorage.setItem(`${CHAT_APPEARANCE_KEY_PREFIX}${friend.userId}`, JSON.stringify(next)).catch(
-          () => {}
-        );
-        void saveSharedChatTheme(friend.userId, next);
-        pendingThemeAnnounceRef.current = next;
-        if (themeNotifyTimerRef.current) {
-          clearTimeout(themeNotifyTimerRef.current);
-        }
-        themeNotifyTimerRef.current = setTimeout(() => {
-          flushThemeAnnouncement();
-        }, 950);
-      }
-    },
-    [flushThemeAnnouncement, friend?.userId]
-  );
+      setDraftAppearance(null);
+      if (!friend?.userId) return;
 
-  const handlePickCustomWallpaper = async () => {
-    try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) return;
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        allowsEditing: false,
-        quality: 0.9,
+      AsyncStorage.setItem(`${CHAT_APPEARANCE_KEY_PREFIX}${friend.userId}`, JSON.stringify(next)).catch(
+        () => {}
+      );
+      void saveSharedChatTheme(friend.userId, next);
+
+      const sig = appearanceSignature(next);
+      if (sig === lastAnnouncedAppearanceRef.current) return;
+      lastAnnouncedAppearanceRef.current = sig;
+
+      const actorName =
+        myProfile?.displayName ||
+        (myProfile?.nickname ? `@${myProfile.nickname}` : 'Athlete');
+      const styleName = describeAppearanceStyle(next);
+      const systemText = t('chatThemeChangedSystem', {
+        name: actorName,
+        style: styleName,
       });
-      if (!res.canceled && res.assets && res.assets[0]?.uri) {
-        const asset = res.assets[0];
-        // Scale down any 4K wallpaper cleanly so both users can share it smoothly via DB
-        const ctx = ImageManipulator.manipulate(asset.uri);
-        if ((asset.width || 0) > 900) {
-          ctx.resize({ width: 900 });
-        }
-        const rendered = await ctx.renderAsync();
-        const saved = await rendered.saveAsync({
-          format: SaveFormat.JPEG,
-          compress: 0.56,
-          base64: true,
-        });
-        const dataUri = saved.base64
-          ? `data:image/jpeg;base64,${saved.base64}`
-          : saved.uri;
-        triggerSelectionHaptic();
-        persistAppearance({
-          ...appearance,
-          wallpaperId: 'custom',
-          customUri: dataUri,
-        });
-      }
-    } catch {}
-  };
+
+      void handleSend('system', systemText, {
+        systemAction: 'theme_change',
+        actorName,
+        themeId: next.themeId,
+        wallpaperId: next.wallpaperId,
+      });
+    },
+    [describeAppearanceStyle, friend?.userId, handleSend, myProfile, t]
+  );
 
   const handleSendGalleryPhoto = async () => {
     if (!friend || isSending) return;
@@ -1966,11 +1725,27 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
           borderBottomLeftRadius: sameNext ? 6 : 21,
         };
 
-    // Chat theme-aware editorial bubbles
-    const outgoingBg = theme.isDark
+    // Chat theme-aware editorial bubbles (supports solid / glass / neon styles)
+    const bubbleStyle = displayedAppearance.bubbleStyle || 'solid';
+    const solidOutgoingBg = theme.isDark
       ? activeChatTheme.outgoingDark
       : activeChatTheme.outgoingLight;
-    const incomingBg = theme.isDark ? '#141418' : '#FFFFFF';
+    const outgoingBg =
+      bubbleStyle === 'glass'
+        ? `${activeChatTheme.accent}36`
+        : bubbleStyle === 'neon'
+        ? theme.isDark
+          ? 'rgba(13, 14, 20, 0.92)'
+          : 'rgba(255, 255, 255, 0.94)'
+        : solidOutgoingBg;
+    const incomingBg =
+      bubbleStyle === 'glass'
+        ? theme.isDark
+          ? 'rgba(20, 20, 26, 0.72)'
+          : 'rgba(255, 255, 255, 0.78)'
+        : theme.isDark
+        ? '#141418'
+        : '#FFFFFF';
     const incomingBorder = theme.isDark ? 'rgba(255,255,255,0.11)' : 'rgba(15,23,42,0.09)';
 
     const bubbleBg = item.decryptFailed
@@ -1983,14 +1758,20 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
     const bubbleBorderColor = item.decryptFailed
       ? 'rgba(239,68,68,0.38)'
       : isMine
-      ? theme.isDark
+      ? bubbleStyle === 'neon'
+        ? activeChatTheme.accent
+        : bubbleStyle === 'glass'
+        ? `${activeChatTheme.accent}88`
+        : theme.isDark
         ? 'rgba(255,255,255,0.22)'
         : 'rgba(0,0,0,0.08)'
       : incomingBorder;
     const bubbleTextColor = item.decryptFailed
       ? theme.textMuted
       : isMine
-      ? theme.isDark
+      ? bubbleStyle === 'glass' || bubbleStyle === 'neon'
+        ? theme.text
+        : theme.isDark
         ? activeChatTheme.outgoingTextDark
         : activeChatTheme.outgoingTextLight
       : theme.text;
@@ -2146,6 +1927,24 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                   !isMine && !isImageBubble && styles.incomingShadow,
                 ]}
               >
+                {item.payload?.replyToText ? (
+                  <View
+                    style={{
+                      borderLeftWidth: 2,
+                      borderLeftColor: activeChatTheme.accent,
+                      paddingLeft: 8,
+                      marginBottom: 6,
+                      opacity: 0.85,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: subTextColor }} numberOfLines={1}>
+                      {item.payload.replyToSenderId === myUserId ? t('friendsYouLabel') : friend?.displayName}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: bubbleTextColor }} numberOfLines={1}>
+                      {item.payload.replyToText}
+                    </Text>
+                  </View>
+                ) : null}
                 {item.decryptFailed ? (
                   <View style={styles.decryptedErrorRow}>
                     <Ionicons name="lock-closed-outline" size={14} color="#F59E0B" />
@@ -2157,11 +1956,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                   <TouchableOpacity
                     activeOpacity={0.9}
                     delayLongPress={230}
-                    onPress={() =>
-                      setPreviewPhotoUri(
-                        `data:${item.payload?.imageMime || 'image/jpeg'};base64,${item.payload?.imageBase64}`
-                      )
-                    }
+                    onPress={() => setPreviewPhotoMsg(item)}
                     onLongPress={() => openReactionMenu(item)}
                   >
                     <Image
@@ -2194,7 +1989,15 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                     isMine={isMine}
                   />
                 ) : item.type === 'workout_share' || item.type === 'rank_card' ? (
-                  <View style={styles.richCard}>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setPreviewWorkoutMsg(item);
+                    }}
+                    onLongPress={() => openReactionMenu(item)}
+                    style={styles.richCard}
+                  >
                     <View style={styles.richHeader}>
                       <View
                         style={[
@@ -2202,8 +2005,8 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                           {
                             backgroundColor: isMine
                               ? theme.isDark
-                                ? 'rgba(0,0,0,0.1)'
-                                : 'rgba(255,255,255,0.16)'
+                                ? 'rgba(0,0,0,0.14)'
+                                : 'rgba(255,255,255,0.2)'
                               : theme.bgSecondary,
                           },
                         ]}
@@ -2214,21 +2017,25 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                           color={bubbleTextColor}
                         />
                       </View>
-                      <Text style={[styles.richTitle, { color: bubbleTextColor }]}>
-                        {item.payload?.title || item.text}
+                      <Text style={[styles.richTitle, { color: bubbleTextColor, flex: 1 }]}>
+                        {item.payload?.workoutName || item.payload?.title || item.text}
                       </Text>
+                      <Ionicons name="chevron-forward" size={14} color={subTextColor} />
                     </View>
                     {item.payload?.subtitle ? (
                       <Text style={[styles.richSub, { color: subTextColor }]}>
                         {item.payload.subtitle}
                       </Text>
                     ) : null}
-                    {item.text && item.payload?.title !== item.text ? (
+                    {item.text && item.payload?.title !== item.text && item.payload?.workoutName !== item.text ? (
                       <Text style={[styles.richBody, { color: bubbleTextColor }]}>
                         {item.text}
                       </Text>
                     ) : null}
-                  </View>
+                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: subTextColor, marginTop: 4 }}>
+                      {t('chatOpenWorkoutPreview')}
+                    </Text>
+                  </TouchableOpacity>
                 ) : item.type === 'cheer' ? (
                   <View style={styles.cheerBubbleRow}>
                     <Text style={styles.cheerEmoji}>{item.payload?.emoji || '🔥'}</Text>
@@ -2259,7 +2066,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                   <View
                     style={[
                       styles.floatingReactionBadge,
-                      isMine ? styles.floatingBadgeRight : styles.floatingBadgeLeft,
+                      isMine ? styles.floatingBadgeLeft : styles.floatingBadgeRight,
                       {
                         backgroundColor: theme.isDark ? '#202026' : '#FFFFFF',
                         borderColor: theme.border,
@@ -2348,7 +2155,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
   const canTypeSend = inputText.trim().length > 0 && !isSending;
 
   const hasWallpaperSurface =
-    appearance.wallpaperId !== 'none' || appearance.themeId !== 'monochrome';
+    displayedAppearance.wallpaperId !== 'none' || displayedAppearance.themeId !== 'monochrome';
   const chromeOverlayBg = hasWallpaperSurface
     ? theme.isDark
       ? 'rgba(8, 10, 14, 0.34)'
@@ -2391,8 +2198,9 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
           ]}
         >
           <ChatWallpaperLayer
-            appearance={appearance}
+            appearance={displayedAppearance}
             accentColor={activeChatTheme.accent}
+            secondaryAccent={activeChatTheme.secondaryAccent}
             isDark={theme.isDark}
           />
 
@@ -2615,82 +2423,14 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
             </View>
           )}
 
-          {/* Expanding "+" Attachments Tray (Workout Share + Rank Card ONLY) */}
-          {showAttachMenu && !isRecordingMode && (
-            <Animated.View
-              style={[
-                styles.attachTray,
-                {
-                  opacity: attachAnim,
-                  transform: [
-                    {
-                      translateY: attachAnim.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [12, 0],
-                      }),
-                    },
-                  ],
-                },
-              ]}
-            >
-              <TouchableOpacity
-                style={[
-                  styles.attachChip,
-                  {
-                    backgroundColor: theme.isDark ? '#1C1C21' : '#F4F4F5',
-                    borderColor: theme.border,
-                  },
-                ]}
-                onPress={handleSendGalleryPhoto}
-                activeOpacity={0.82}
-              >
-                <View style={[styles.attachIconCircle, { backgroundColor: theme.primary }]}>
-                  <Ionicons name="image-outline" size={14} color={theme.primaryText} />
-                </View>
-                <Text style={[styles.attachChipText, { color: theme.text }]}>
-                  {t('chatSharePhoto')}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.attachChip,
-                  {
-                    backgroundColor: theme.isDark ? '#1C1C21' : '#F4F4F5',
-                    borderColor: theme.border,
-                  },
-                ]}
-                onPress={handleQuickShareWorkout}
-                activeOpacity={0.82}
-              >
-                <View style={[styles.attachIconCircle, { backgroundColor: theme.primary }]}>
-                  <Ionicons name="barbell-outline" size={14} color={theme.primaryText} />
-                </View>
-                <Text style={[styles.attachChipText, { color: theme.text }]}>
-                  {t('friendsChatShareWorkout')}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.attachChip,
-                  {
-                    backgroundColor: theme.isDark ? '#1C1C21' : '#F4F4F5',
-                    borderColor: theme.border,
-                  },
-                ]}
-                onPress={handleQuickShareRank}
-                activeOpacity={0.82}
-              >
-                <View style={[styles.attachIconCircle, { backgroundColor: theme.primary }]}>
-                  <Ionicons name="ribbon-outline" size={14} color={theme.primaryText} />
-                </View>
-                <Text style={[styles.attachChipText, { color: theme.text }]}>
-                  {t('friendsChatShareRank')}
-                </Text>
-              </TouchableOpacity>
-            </Animated.View>
-          )}
+          {/* Expanding "+" Attachments Tray (Animated Deck + Workout Picker + Rank Card) */}
+          <ChatAttachmentTray
+            visible={showAttachMenu && !isRecordingMode}
+            accentColor={activeChatTheme.accent}
+            onSendPhoto={handleSendGalleryPhoto}
+            onSelectWorkout={handleSelectShareableWorkout}
+            onSendRankCard={handleQuickShareRank}
+          />
 
           <View
             style={[
@@ -2710,7 +2450,22 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
             ]}
           >
             {isRecordingMode ? (
-              <View style={styles.recordingStatusRow}>
+              <Animated.View
+                style={[
+                  styles.recordingStatusRow,
+                  {
+                    opacity: recStartAnim,
+                    transform: [
+                      {
+                        translateX: recStartAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [22, 0],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              >
                 <Animated.View
                   style={[
                     styles.recPulseRing,
@@ -2748,7 +2503,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                 <Text style={[styles.speakingHintLabel, { color: '#EF4444' }]} numberOfLines={1}>
                   {t('voiceSpeakingNow').split('.')[0]}
                 </Text>
-              </View>
+              </Animated.View>
             ) : (
               <>
                 <TouchableOpacity
@@ -2756,7 +2511,7 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                     styles.attachPlusBtn,
                     {
                       backgroundColor: showAttachMenu
-                        ? theme.primary
+                        ? activeChatTheme.accent
                         : theme.isDark
                         ? '#27272D'
                         : '#E4E4E7',
@@ -2768,11 +2523,24 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                   }}
                   activeOpacity={0.8}
                 >
-                  <Ionicons
-                    name={showAttachMenu ? 'close' : 'add'}
-                    size={20}
-                    color={showAttachMenu ? theme.primaryText : theme.text}
-                  />
+                  <Animated.View
+                    style={{
+                      transform: [
+                        {
+                          rotate: attachAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: ['0deg', '45deg'],
+                          }),
+                        },
+                      ],
+                    }}
+                  >
+                    <Ionicons
+                      name="add"
+                      size={21}
+                      color={showAttachMenu ? '#FFFFFF' : theme.text}
+                    />
+                  </Animated.View>
                 </TouchableOpacity>
 
                 <TextInput
@@ -2832,7 +2600,11 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
                 style={({ pressed }) => [
                   styles.sendBtn,
                   {
-                    backgroundColor: isRecordingMode ? '#EF4444' : theme.primary,
+                    backgroundColor: isRecordingMode
+                      ? '#EF4444'
+                      : isSendingVoice
+                      ? '#10B981'
+                      : theme.primary,
                     transform: [
                       {
                         scale: isRecordingMode
@@ -3147,230 +2919,46 @@ export const FriendChatModal: React.FC<FriendChatModalProps> = ({
           </Pressable>
         </Modal>
 
-        {/* Fullscreen Photo Preview Lightbox (swipe down to minimize + translucent backdrop) */}
-        <Modal
-          visible={previewPhotoUri !== null}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setPreviewPhotoUri(null)}
-        >
-          <View style={styles.photoLightboxRoot}>
-            <Animated.View
-              style={[
-                StyleSheet.absoluteFill,
-                {
-                  backgroundColor: '#000000',
-                  opacity: photoDragY.interpolate({
-                    inputRange: [-220, 0, 260],
-                    outputRange: [0.22, 0.72, 0.12],
-                    extrapolate: 'clamp',
-                  }),
-                },
-              ]}
-            />
-            <Pressable
-              style={StyleSheet.absoluteFill}
-              onPress={() => setPreviewPhotoUri(null)}
-            />
-            {previewPhotoUri && (
-              <Animated.View
-                {...photoPanResponder.panHandlers}
-                style={[
-                  styles.photoLightboxSwipeWrap,
-                  {
-                    transform: [
-                      { translateY: photoDragY },
-                      {
-                        scale: photoDragY.interpolate({
-                          inputRange: [-260, 0, 260],
-                          outputRange: [0.88, 1, 0.84],
-                          extrapolate: 'clamp',
-                        }),
-                      },
-                    ],
-                  },
-                ]}
-              >
-                <Image
-                  source={{ uri: previewPhotoUri }}
-                  style={styles.photoLightboxImg}
-                  resizeMode="contain"
-                />
-              </Animated.View>
-            )}
-            <TouchableOpacity
-              onPress={() => setPreviewPhotoUri(null)}
-              style={[styles.photoLightboxClose, { top: Math.max(insets.top + 12, 24) }]}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="close" size={22} color="#FFFFFF" />
-            </TouchableOpacity>
-          </View>
-        </Modal>
+        {/* Messenger Photo Lightbox (blurred backdrop, swipe down, reactions & reply input) */}
+        <ChatPhotoLightboxModal
+          message={previewPhotoMsg}
+          myUserId={myUserId}
+          senderName={
+            previewPhotoMsg?.senderId === myUserId ? t('friendsYouLabel') : friend.displayName
+          }
+          onClose={() => setPreviewPhotoMsg(null)}
+          onReact={handleReact}
+          onSendReply={async (targetMsg, replyText) => {
+            await handleSend('text', replyText, {
+              replyToId: targetMsg.id,
+              replyToSenderId: targetMsg.senderId,
+              replyToText: `📷 ${t('chatPhotoLabel')}`,
+              replyToType: targetMsg.type,
+            });
+          }}
+        />
 
-        {/* Chat Theme & Wallpaper Overlay (stays cleanly inside chat) */}
-        {showThemeSheet && (
-          <View style={styles.themeOverlayRoot}>
-            <Pressable
-              style={styles.themeOverlayBackdrop}
-              onPress={() => {
-                setShowThemeSheet(false);
-                flushThemeAnnouncement();
-              }}
-            />
-            <View
-              style={[
-                styles.themeOverlaySheet,
-                {
-                  backgroundColor: theme.bg,
-                  borderColor: theme.border,
-                  paddingBottom: Math.max(insets.bottom + 14, 24),
-                },
-              ]}
-            >
-              <View style={styles.themeOverlayHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.themeOverlayTitle, { color: theme.text }]}>
-                    {t('chatThemeTitle')}
-                  </Text>
-                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: theme.textMuted, marginTop: 2 }}>
-                    {t('chatThemeSharedNote')}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => {
-                    setShowThemeSheet(false);
-                    flushThemeAnnouncement();
-                  }}
-                  style={[styles.headerCircleBtn, { backgroundColor: theme.bgSecondary }]}
-                  activeOpacity={0.75}
-                >
-                  <Ionicons name="close" size={18} color={theme.text} />
-                </TouchableOpacity>
-              </View>
+        {/* Shared Workout / Rank Interactive Preview Sheet */}
+        <SharedWorkoutPreviewModal
+          message={previewWorkoutMsg}
+          senderName={
+            previewWorkoutMsg?.senderId === myUserId ? t('friendsYouLabel') : friend.displayName
+          }
+          onClose={() => setPreviewWorkoutMsg(null)}
+        />
 
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8 }}>
-                <Text style={[styles.themeSectionLabel, { color: theme.textMuted }]}>
-                  {t('chatThemeColorSection')}
-                </Text>
-                <View style={styles.themeSwatchGrid}>
-                  {CHAT_THEMES.map((ct) => {
-                    const selected = appearance.themeId === ct.id;
-                    return (
-                      <TouchableOpacity
-                        key={ct.id}
-                        style={[
-                          styles.themeSwatchChip,
-                          {
-                            backgroundColor: theme.bgSecondary,
-                            borderColor: selected ? ct.accent : theme.border,
-                            borderWidth: selected ? 1.8 : StyleSheet.hairlineWidth,
-                          },
-                        ]}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          persistAppearance({ ...appearance, themeId: ct.id });
-                        }}
-                        activeOpacity={0.8}
-                      >
-                        <View style={[styles.themeSwatchDot, { backgroundColor: ct.accent }]} />
-                        <Text style={[styles.themeSwatchText, { color: theme.text }]}>
-                          {ct.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={[styles.themeSectionLabel, { color: theme.textMuted, marginTop: 18 }]}>
-                  {t('chatThemeWallpaperSection')}
-                </Text>
-                <View style={styles.themeSwatchGrid}>
-                  {CHAT_WALLPAPERS.map((wp) => {
-                    const selected = appearance.wallpaperId === wp.id;
-                    return (
-                      <TouchableOpacity
-                        key={wp.id}
-                        style={[
-                          styles.themeSwatchChip,
-                          {
-                            backgroundColor: theme.bgSecondary,
-                            borderColor: selected ? activeChatTheme.accent : theme.border,
-                            borderWidth: selected ? 1.8 : StyleSheet.hairlineWidth,
-                          },
-                        ]}
-                        onPress={() => {
-                          triggerSelectionHaptic();
-                          persistAppearance({ ...appearance, wallpaperId: wp.id });
-                        }}
-                        activeOpacity={0.8}
-                      >
-                        <Ionicons
-                          name={wp.icon}
-                          size={15}
-                          color={selected ? activeChatTheme.accent : theme.textSecondary}
-                        />
-                        <Text style={[styles.themeSwatchText, { color: theme.text }]}>
-                          {wp.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-
-                  <TouchableOpacity
-                    style={[
-                      styles.themeSwatchChip,
-                      {
-                        backgroundColor: theme.bgSecondary,
-                        borderColor:
-                          appearance.wallpaperId === 'custom' && appearance.customUri
-                            ? activeChatTheme.accent
-                            : theme.border,
-                        borderWidth:
-                          appearance.wallpaperId === 'custom' && appearance.customUri
-                            ? 1.8
-                            : StyleSheet.hairlineWidth,
-                      },
-                    ]}
-                    onPress={handlePickCustomWallpaper}
-                    activeOpacity={0.8}
-                  >
-                    <Ionicons name="image-outline" size={15} color={activeChatTheme.accent} />
-                    <Text style={[styles.themeSwatchText, { color: theme.text }]}>
-                      {t('chatWallpaperPickBtn')}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {appearance.customUri && (
-                    <TouchableOpacity
-                      style={[
-                        styles.themeSwatchChip,
-                        {
-                          backgroundColor: theme.bgSecondary,
-                          borderColor: theme.border,
-                        },
-                      ]}
-                      onPress={() => {
-                        triggerSelectionHaptic();
-                        persistAppearance({
-                          ...appearance,
-                          wallpaperId: 'none',
-                          customUri: null,
-                        });
-                      }}
-                      activeOpacity={0.8}
-                    >
-                      <Ionicons name="trash-outline" size={15} color={theme.danger} />
-                      <Text style={[styles.themeSwatchText, { color: theme.danger }]}>
-                        {t('chatWallpaperResetBtn')}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </ScrollView>
-            </View>
-          </View>
-        )}
+        {/* Chat Theme & Wallpaper Studio with Preview Mode */}
+        <ChatThemeCustomizerModal
+          visible={showThemeSheet}
+          currentAppearance={appearance}
+          friendName={friend.displayName}
+          onDraftChange={setDraftAppearance}
+          onApply={applyAndSaveAppearance}
+          onClose={() => {
+            setShowThemeSheet(false);
+            setDraftAppearance(null);
+          }}
+        />
 
         {/* In-Chat Friend Profile Overlay (never exits chat back to Friends tab) */}
         {showInChatProfile && (
@@ -3672,10 +3260,10 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   floatingBadgeRight: {
-    right: 8,
+    right: -6,
   },
   floatingBadgeLeft: {
-    left: 8,
+    left: -6,
   },
   reactionPill: {
     paddingHorizontal: 3,
@@ -3932,96 +3520,5 @@ const styles = StyleSheet.create({
   },
   reactionDockEmoji: {
     fontSize: 23,
-  },
-  themeOverlayRoot: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    justifyContent: 'flex-end',
-    zIndex: 70,
-    elevation: 20,
-  },
-  themeOverlayBackdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0,0,0,0.52)',
-  },
-  themeOverlaySheet: {
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    borderTopWidth: 1,
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    maxHeight: '62%',
-  },
-  themeOverlayHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  themeOverlayTitle: {
-    fontSize: 17,
-    fontWeight: '900',
-  },
-  themeSectionLabel: {
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 1.1,
-    textTransform: 'uppercase',
-    marginBottom: 10,
-  },
-  themeSwatchGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  themeSwatchChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 14,
-  },
-  themeSwatchDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  themeSwatchText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  photoLightboxRoot: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 16,
-  },
-  photoLightboxSwipeWrap: {
-    width: '100%',
-    height: '82%',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  photoLightboxImg: {
-    width: '100%',
-    height: '100%',
-  },
-  photoLightboxClose: {
-    position: 'absolute',
-    right: 18,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: 'rgba(255, 255, 255, 0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

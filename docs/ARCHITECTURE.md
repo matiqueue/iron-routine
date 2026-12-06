@@ -20,6 +20,7 @@ iron-routine/
 │   └── withAndroidReleaseSigning.js # Expo config plugin injecting Gradle release signing from env
 ├── scripts/
 │   ├── bump-version.mjs             # Atomic SemVer sync across mobile, iOS, Android, website
+│   ├── db-migrate.mjs               # Versioned Neon PostgreSQL migration & reset CLI (status/up/reset)
 │   ├── deploy.sh                    # Local Release build + sign + install on physical iPhone
 │   ├── release-ios-appstore.sh      # Archive + upload signed .ipa to App Store Connect / TestFlight
 │   ├── asc-configure.mjs            # Zero-dep official App Store Connect REST API configurator
@@ -32,19 +33,22 @@ iron-routine/
 ├── src/
 │   ├── screens/                     # TodayScreen.tsx, SettingsScreen.tsx
 │   ├── components/                  # PlanTab, ProgressTab, FriendsTab, ActiveWorkoutView, Modals
+│   │   ├── chat/                    # chatThemes.ts, ChatWallpaperLayer, ChatThemeCustomizerModal, ChatPhotoLightboxModal, ChatAttachmentTray, SharedWorkoutPreviewModal
+│   │   └── friends/                 # CrewActivityBoard, FriendQrInviteModal
 │   ├── context/                     # ThemeContext, LanguageContext, TabActivityContext
 │   ├── data/                        # exerciseLibrary (136+), exerciseAnatomyMap (19 muscles), supplements
 │   ├── i18n/                        # translations.ts, exerciseTranslations.ts (pl/en/de/fr/es)
 │   ├── services/                    # storage, cloudSync, social, health, liveActivity, notifications, calendar, voiceCommands
 │   ├── types/workout.ts             # Shared domain TypeScript interfaces
-│   └── utils/                       # e2ee, nickname, localDate, rankCalculator, sessionExercises
+│   └── utils/                       # e2ee, nickname, localDate, rankCalculator, sessionExercises, exerciseCalories, qrCode
 └── website/                         # Vite + React 19 + Tailwind portal & Vercel Serverless API
     ├── api/
-    │   ├── _lib/                    # db.ts (Neon schema), cloudStore.ts (JWT/AES/Clerk), socialStore.ts
-    │   ├── cloud/                   # auth.ts (Apple JWKS + Clerk JWT), sync.ts (encrypted backups)
-    │   ├── social/index.ts          # Friends, E2EE messages, cheers, activities, block/report
+    │   ├── _lib/                    # db.ts, migrations.ts (v001-v003), apns.ts (HTTP/2 APNs), cloudStore.ts, socialStore.ts
+    │   ├── cloud/                   # auth.ts (Apple JWKS + Clerk JWKS), sync.ts (encrypted backups + ?meta=1 + 409)
+    │   ├── social/index.ts          # Friends, QR/instant invites, E2EE messages, cheers, activities, block/report
+    │   ├── health.ts                # Production readiness & DB schema version check (`GET /api/health`)
     │   └── alexa.ts                 # Optional Alexa skill webhook (public opt-in profiles only)
-    └── src/pages/                   # Home, Features, Analytics, Install, MobileAuth, Privacy, Terms, Support
+    └── src/pages/                   # Home, Features, Analytics, Install, MobileAuth, Invite, Privacy, Terms, Support
 ```
 
 ---
@@ -87,14 +91,16 @@ iron-routine/
 
 ## 4. Backend Architecture (Vercel Serverless + Neon PostgreSQL)
 
-### PostgreSQL Tables (`website/api/_lib/db.ts`)
-- `users`: `user_id`, `clerk_user_id`, `email`, `provider`, `display_name`, `nickname`, `nickname_updated_at`, `avatar_url`, `e2ee_public_key`, `backup_summary`, `last_synced_at`
-- `cloud_backups`: `user_id` (FK cascade), `encrypted_blob` (JSONB `AES-256-GCM` ciphertext)
+### PostgreSQL Tables (`website/api/_lib/migrations.ts`, schema `v3`)
+- `schema_migrations`: versioned migration ledger (`version`, `name`, `applied_at`) guarded by `pg_advisory_xact_lock`
+- `users`: `user_id`, `clerk_user_id`, `email`, `provider`, `display_name`, `nickname`, `nickname_updated_at`, `avatar_url`, `e2ee_public_key`, `backup_summary`, `last_synced_at` (indexed on `LOWER(nickname)`, `clerk_user_id`, `LOWER(email)`)
+- `cloud_backups`: `user_id` (FK cascade), `encrypted_blob` (JSONB `AES-256-GCM` ciphertext), `backup_version`
 - `oauth_attempts`: `attempt_id`, `provider`, `status`, `token`, `user_payload`, `created_at` (10-minute TTL, deleted immediately on first `poll_attempt`)
 - `athlete_profiles`: public/friends stats snapshot (`overall_rank`, `streak`, `top_muscles`, `recent_prs`, `show_activity_to_friends`)
 - `friend_requests` & `friendships`: bidirectional friend graph
-- `social_activities`, `activity_cheers`, `friend_cheers`: feed & high-five streak tracking
-- `chat_messages` & `chat_pair_themes`: E2EE ciphertext messages (`ciphertext`, `nonce`, `sender_public_key`, `alg`) + shared conversation themes
+- `social_activities`, `activity_cheers`, `friend_cheers`, `pair_interaction_days`: feed (with JSONB `metadata`), cheers, and all-interaction pair streaks
+- `friend_invite_tokens`: expiring (`30s` QR / `24h` link, `max_uses = 5`) instant auto-accept invite tokens
+- `chat_messages` & `chat_pair_themes`: E2EE ciphertext messages (`ciphertext`, `nonce`, `sender_public_key`, `alg`) + shared conversation themes (`options_json` for bubble style/dim/blur)
 - `blocked_users` & `abuse_reports`: App Store & Play Store UGC safety enforcement
 - `api_rate_limits`: atomic fixed-window rate-limiting counters for `/api/cloud/auth` and `/api/social` (`website/api/_lib/rateLimit.ts`)
 

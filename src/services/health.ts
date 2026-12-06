@@ -18,6 +18,11 @@ const IOS_READ_IDENTIFIERS = [
   'HKCategoryTypeIdentifierSleepAnalysis',
 ] as const;
 
+const IOS_WRITE_IDENTIFIERS = [
+  'HKQuantityTypeIdentifierActiveEnergyBurned',
+  'HKWorkoutTypeIdentifier',
+] as const;
+
 const EMPTY_SUMMARY: HealthDailySummary = {
   platformAvailable: false,
   authorized: false,
@@ -93,7 +98,7 @@ export async function requestHealthPermissions(): Promise<boolean> {
       if (!available) return false;
       const granted = await requestAuthorization({
         toRead: [...IOS_READ_IDENTIFIERS],
-        toShare: [],
+        toShare: [...IOS_WRITE_IDENTIFIERS],
       });
       return Boolean(granted);
     }
@@ -114,6 +119,8 @@ export async function requestHealthPermissions(): Promise<boolean> {
         { accessType: 'read', recordType: 'SleepSession' },
         { accessType: 'read', recordType: 'ActiveCaloriesBurned' },
         { accessType: 'read', recordType: 'Distance' },
+        { accessType: 'write', recordType: 'ActiveCaloriesBurned' },
+        { accessType: 'write', recordType: 'ExerciseSession' },
       ]);
       return granted.length > 0;
     }
@@ -121,6 +128,101 @@ export async function requestHealthPermissions(): Promise<boolean> {
     return false;
   } catch (e) {
     console.warn('Health permission error:', e);
+    return false;
+  }
+}
+
+export async function recordWorkoutCaloriesToHealth(params: {
+  workoutName: string;
+  caloriesBurned: number;
+  startDate: Date;
+  endDate: Date;
+}): Promise<boolean> {
+  const kcal = Math.round(params.caloriesBurned || 0);
+  if (kcal <= 0) return false;
+  const endDate =
+    params.endDate.getTime() > params.startDate.getTime()
+      ? params.endDate
+      : new Date(params.startDate.getTime() + 60 * 1000);
+
+  try {
+    if (Platform.OS === 'ios') {
+      const {
+        isHealthDataAvailableAsync,
+        requestAuthorization,
+        saveWorkoutSample,
+        saveQuantitySample,
+        WorkoutActivityType,
+      } = getIosHealthKit();
+      const available = await isHealthDataAvailableAsync();
+      if (!available) return false;
+      await requestAuthorization({
+        toRead: [...IOS_READ_IDENTIFIERS],
+        toShare: [...IOS_WRITE_IDENTIFIERS],
+      }).catch(() => false);
+
+      try {
+        await saveWorkoutSample(
+          WorkoutActivityType.traditionalStrengthTraining,
+          [
+            {
+              quantityType: 'HKQuantityTypeIdentifierActiveEnergyBurned',
+              quantity: kcal,
+              unit: 'kcal',
+              startDate: params.startDate,
+              endDate,
+            },
+          ],
+          params.startDate,
+          endDate,
+          { energyBurned: kcal },
+          { HKWorkoutBrandName: 'Iron Routine' }
+        );
+        return true;
+      } catch {
+        // Fallback: save standalone ActiveEnergyBurned sample only if workout sample failed
+        await saveQuantitySample(
+          'HKQuantityTypeIdentifierActiveEnergyBurned',
+          'kcal',
+          kcal,
+          params.startDate,
+          endDate,
+          { HKWorkoutBrandName: 'Iron Routine' }
+        );
+        return true;
+      }
+    }
+
+    if (Platform.OS === 'android') {
+      const {
+        getSdkStatus,
+        SdkAvailabilityStatus,
+        initialize: initializeHealthConnect,
+        insertRecords,
+        RecordingMethod,
+      } = getAndroidHealthConnect();
+      const status = await getSdkStatus();
+      if (status !== SdkAvailabilityStatus.SDK_AVAILABLE) return false;
+      const initialized = await initializeHealthConnect();
+      if (!initialized) return false;
+
+      await insertRecords([
+        {
+          recordType: 'ActiveCaloriesBurned',
+          startTime: params.startDate.toISOString(),
+          endTime: endDate.toISOString(),
+          energy: { value: kcal, unit: 'kilocalories' },
+          metadata: {
+            recordingMethod: RecordingMethod.RECORDING_METHOD_ACTIVELY_RECORDED,
+          },
+        },
+      ]);
+      return true;
+    }
+
+    return false;
+  } catch (e) {
+    console.warn('Failed to write workout calories to health store:', e);
     return false;
   }
 }

@@ -1,5 +1,14 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { Animated, Easing, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  Animated,
+  AppState,
+  Easing,
+  Image,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import Svg, {
   Circle,
   Defs,
@@ -408,13 +417,74 @@ export const VsComparisonArc: React.FC<{
 });
 
 /**
- * 4. Custom 3-Column Crew Podium Stage (#2 Silver, #1 Gold Crown, #3 Bronze)
+ * 4. Custom 3-Column Crew Podium Stage (#2 Silver, #1 Gold Crown, #3 Bronze) with staggered spring entrance
  */
 export const CrewPodiumStage: React.FC<{
   entries: Array<{ profile: FriendProfileSummary; isMe: boolean; metricLabel: string }>;
   onSelectProfile: (profile: FriendProfileSummary, isMe: boolean) => void;
-}> = React.memo(({ entries, onSelectProfile }) => {
+  active?: boolean;
+  animKey?: string;
+}> = React.memo(({ entries, onSelectProfile, active = true, animKey = '' }) => {
   const { theme, isDark } = useAppTheme();
+  const isScreenActive = useIsScreenActive();
+
+  const col1Anim = useRef(new Animated.Value(0)).current;
+  const col2Anim = useRef(new Animated.Value(0)).current;
+  const col3Anim = useRef(new Animated.Value(0)).current;
+  const crownAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!active || !isScreenActive || AppState.currentState !== 'active' || entries.length === 0) {
+      return;
+    }
+
+    col1Anim.setValue(0);
+    col2Anim.setValue(0);
+    col3Anim.setValue(0);
+    crownAnim.setValue(0);
+
+    const anim = Animated.parallel([
+      Animated.sequence([
+        Animated.delay(70),
+        Animated.spring(col2Anim, {
+          toValue: 1,
+          friction: 7,
+          tension: 92,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.sequence([
+        Animated.delay(150),
+        Animated.spring(col3Anim, {
+          toValue: 1,
+          friction: 7,
+          tension: 92,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.sequence([
+        Animated.delay(240),
+        Animated.spring(col1Anim, {
+          toValue: 1,
+          friction: 6.2,
+          tension: 105,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.sequence([
+        Animated.delay(360),
+        Animated.spring(crownAnim, {
+          toValue: 1,
+          friction: 5.5,
+          tension: 120,
+          useNativeDriver: true,
+        }),
+      ]),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [active, animKey, col1Anim, col2Anim, col3Anim, crownAnim, entries.length, isScreenActive]);
+
   if (entries.length === 0) return null;
 
   const first = entries[0];
@@ -425,45 +495,82 @@ export const CrewPodiumStage: React.FC<{
     entry: { profile: FriendProfileSummary; isMe: boolean; metricLabel: string } | null,
     rankPos: 1 | 2 | 3,
     barHeight: number,
-    accent: string
+    accent: string,
+    progressAnim: Animated.Value
   ) => {
     if (!entry) return <View style={styles.podiumCol} />;
+
+    const translateY = progressAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [34, 0],
+    });
+    const colScale = progressAnim.interpolate({
+      inputRange: [0, 0.7, 1],
+      outputRange: [0.86, 1.03, 1],
+    });
+    const crownScale = crownAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.4, 1],
+    });
+    const crownTranslateY = crownAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [-12, 0],
+    });
+
     return (
-      <TouchableOpacity
-        style={styles.podiumCol}
-        activeOpacity={0.8}
-        onPress={() => onSelectProfile(entry.profile, entry.isMe)}
+      <Animated.View
+        style={[
+          styles.podiumCol,
+          {
+            opacity: progressAnim,
+            transform: [{ translateY }, { scale: colScale }],
+          },
+        ]}
       >
-        {rankPos === 1 && (
-          <View style={styles.crownChip}>
-            <Ionicons name="trophy" size={14} color="#FACC15" />
-          </View>
-        )}
-        <RankCrestIcon
-          tier={entry.profile.overallRank || 'F'}
-          size={rankPos === 1 ? 52 : 42}
-          isSelected
-          animated={rankPos === 1}
-        />
-        <Text style={[styles.podiumName, { color: theme.text }]} numberOfLines={1}>
-          {entry.profile.displayName.split(' ')[0]}
-        </Text>
-        <Text style={[styles.podiumMetric, { color: accent }]} numberOfLines={1}>
-          {entry.metricLabel}
-        </Text>
-        <View
-          style={[
-            styles.podiumBlock,
-            {
-              height: barHeight,
-              backgroundColor: isDark ? `${accent}1A` : `${accent}16`,
-              borderColor: `${accent}66`,
-            },
-          ]}
+        <TouchableOpacity
+          style={{ width: '100%', alignItems: 'center' }}
+          activeOpacity={0.8}
+          onPress={() => onSelectProfile(entry.profile, entry.isMe)}
         >
-          <Text style={[styles.podiumNum, { color: accent }]}>#{rankPos}</Text>
-        </View>
-      </TouchableOpacity>
+          {rankPos === 1 && (
+            <Animated.View
+              style={[
+                styles.crownChip,
+                {
+                  opacity: crownAnim,
+                  transform: [{ translateY: crownTranslateY }, { scale: crownScale }],
+                },
+              ]}
+            >
+              <Ionicons name="trophy" size={14} color="#FACC15" />
+            </Animated.View>
+          )}
+          <RankCrestIcon
+            tier={entry.profile.overallRank || 'F'}
+            size={rankPos === 1 ? 52 : 42}
+            isSelected
+            animated={rankPos === 1}
+          />
+          <Text style={[styles.podiumName, { color: theme.text }]} numberOfLines={1}>
+            {entry.profile.displayName.split(' ')[0]}
+          </Text>
+          <Text style={[styles.podiumMetric, { color: accent }]} numberOfLines={1}>
+            {entry.metricLabel}
+          </Text>
+          <View
+            style={[
+              styles.podiumBlock,
+              {
+                height: barHeight,
+                backgroundColor: isDark ? `${accent}1A` : `${accent}16`,
+                borderColor: `${accent}66`,
+              },
+            ]}
+          >
+            <Text style={[styles.podiumNum, { color: accent }]}>#{rankPos}</Text>
+          </View>
+        </TouchableOpacity>
+      </Animated.View>
     );
   };
 
@@ -477,9 +584,9 @@ export const CrewPodiumStage: React.FC<{
         },
       ]}
     >
-      {renderStep(second, 2, 46, '#CBD5E1')}
-      {renderStep(first, 1, 66, '#FACC15')}
-      {renderStep(third, 3, 36, '#F59E0B')}
+      {renderStep(second, 2, 46, '#CBD5E1', col2Anim)}
+      {renderStep(first, 1, 66, '#FACC15', col1Anim)}
+      {renderStep(third, 3, 36, '#F59E0B', col3Anim)}
     </View>
   );
 });

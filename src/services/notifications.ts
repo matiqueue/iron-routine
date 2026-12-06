@@ -731,21 +731,40 @@ export async function registerExpoPushTokenIfSupported(): Promise<void> {
       appCfg?.expo?.plugins?.some(
         (p: any) => Array.isArray(p) && p[0] === 'expo-notifications' && p[1]?.enableRemoteNotifications === true
       );
-    if (!projectId || !remoteEnabled) return;
+    if (!remoteEnabled) return;
 
     const perm = await ensureNotificationPermissions(false);
     if (!perm.granted) return;
 
     await ensureChatMessagesChannel();
-    const tokenRes = await Notifications.getExpoPushTokenAsync({ projectId });
-    if (tokenRes?.data) {
-      await registerPushTokenInCloud(
-        tokenRes.data,
-        Platform.OS === 'android' ? 'android' : 'ios'
-      );
+
+    // 1. Always try native APNs (iOS) / FCM (Android) device push token so Vercel APNs HTTP/2 works without EAS projectId
+    try {
+      const deviceTokenRes = await Notifications.getDevicePushTokenAsync();
+      if (deviceTokenRes?.data && typeof deviceTokenRes.data === 'string') {
+        await registerPushTokenInCloud(
+          deviceTokenRes.data,
+          Platform.OS === 'android' ? 'android' : 'ios'
+        );
+      }
+    } catch {
+      // Simulator / Personal Team without push entitlement
+    }
+
+    // 2. Also register Expo Push Token when EAS projectId is configured
+    if (projectId) {
+      try {
+        const tokenRes = await Notifications.getExpoPushTokenAsync({ projectId });
+        if (tokenRes?.data) {
+          await registerPushTokenInCloud(
+            tokenRes.data,
+            Platform.OS === 'android' ? 'android' : 'ios'
+          );
+        }
+      } catch {}
     }
   } catch {
-    // Expected on Personal Team iOS builds without aps-environment
+    // Safe fallback
   }
 }
 
