@@ -5,7 +5,7 @@ export const APP_STORE_URL = 'https://apps.apple.com/app/id6837838394';
 export const APK_DOWNLOAD_URL =
   'https://github.com/matiqueue/iron-routine/releases/latest/download/IronRoutine.apk';
 export const RELEASES_URL = 'https://github.com/matiqueue/iron-routine/releases';
-export const APP_VERSION = 'v3.2.0';
+export const APP_VERSION = 'v3.3.0';
 export const EXPO_VERSION_LABEL = 'Expo SDK 58';
 export const RN_VERSION_LABEL = 'React Native 0.88';
 
@@ -29,7 +29,7 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { path: '/', label: 'Przegląd', pageTitle: 'Iron Routine v3.2.0 | Monochromatyczny Dziennik Treningowy' },
+  { path: '/', label: 'Przegląd', pageTitle: 'Iron Routine v3.3.0 | Monochromatyczny Dziennik Treningowy' },
   { path: '/funkcje', label: 'Funkcje i UI', pageTitle: 'Funkcje i Interfejs | Iron Routine' },
   { path: '/analityka', label: 'Analityka 1RM', pageTitle: 'Analityka 1RM i Zdrowie | Iron Routine' },
   { path: '/instalacja', label: 'Pobierz', pageTitle: 'Pobierz Iron Routine (App Store, Google Play i Dev) | Iron Routine' },

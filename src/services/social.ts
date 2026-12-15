@@ -29,7 +29,8 @@ import {
   StoredE2eeKeyPair,
 } from '../utils/e2ee';
 
-const SOCIAL_API_URL = 'https://iron-routine-app.vercel.app/api/social';
+import { SOCIAL_API_URL } from '../config/env';
+
 const SOCIAL_CACHE_KEY_PREFIX = '@iron_routine:social_hub_v2_';
 const CHAT_CACHE_KEY_PREFIX = '@iron_routine:chat_cache_v1_';
 const CHAT_CACHE_MAX_PERSISTED_MESSAGES = 60;

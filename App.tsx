@@ -55,6 +55,7 @@ import { estimateWorkoutCalories } from './src/utils/exerciseCalories';
 import { getLocalDateKey } from './src/utils/localDate';
 import { syncWorkoutScheduleWithDevice } from './src/services/calendarSync';
 import { parseVoiceDeepLink } from './src/services/voiceCommands';
+import { maybePromptForStoreReview } from './src/services/storeReview';
 import { triggerNotificationHaptic, triggerSelectionHaptic } from './src/services/haptics';
 import {
   cancelRestFinishedNotification,
@@ -1386,7 +1387,13 @@ function MainApp() {
           totalVolumeKg={summaryVolumeKg}
           caloriesBurned={summaryCaloriesBurned}
           newPRs={summaryNewPRs}
-          onClose={() => setShowSummaryModal(false)}
+          onClose={() => {
+            setShowSummaryModal(false);
+            void maybePromptForStoreReview({
+              totalWorkouts: workoutHistory.length,
+              hasNewPR: summaryNewPRs.length > 0,
+            });
+          }}
         />
 
         <CheerStormOverlay

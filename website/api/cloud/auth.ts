@@ -393,7 +393,13 @@ export default {
           createdAt: nowIso,
         });
 
-        const baseUrl = 'https://iron-routine-app.vercel.app';
+        let baseUrl = 'https://iron-routine-app.vercel.app';
+        try {
+          const reqOrigin = new URL(request.url).origin;
+          if (reqOrigin.startsWith('https://') || reqOrigin.startsWith('http://')) {
+            baseUrl = reqOrigin;
+          }
+        } catch {}
         const params = new URLSearchParams({
           attemptId,
           provider,

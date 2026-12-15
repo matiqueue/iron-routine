@@ -3,11 +3,11 @@
   "git": {
     "deploymentEnabled": {
       "main": true,
-      "dev": false,
+      "dev": true,
       "feat/*": false
     }
   },
-  "ignoreCommand": "if [ \"$VERCEL_ENV\" = \"production\" ] || [ \"$VERCEL_GIT_COMMIT_REF\" = \"main\" ]; then exit 1; else exit 0; fi",
+  "ignoreCommand": "if [ \"$VERCEL_ENV\" = \"production\" ] || [ \"$VERCEL_GIT_COMMIT_REF\" = \"main\" ] || [ \"$VERCEL_GIT_COMMIT_REF\" = \"dev\" ]; then exit 1; else exit 0; fi",
   "headers": [
     {
       "source": "/(.*)",

@@ -20,6 +20,7 @@ iron-routine/
 │   └── withAndroidReleaseSigning.js # Expo config plugin injecting Gradle release signing from env
 ├── scripts/
 │   ├── bump-version.mjs             # Atomic SemVer sync across mobile, iOS, Android, website
+│   ├── release.mjs                  # 1-command release orchestrator (verify, bump, git main+tag, iOS upload)
 │   ├── db-migrate.mjs               # Versioned Neon PostgreSQL migration & reset CLI (status/up/reset)
 │   ├── deploy.sh                    # Local Release build + sign + install on physical iPhone
 │   ├── release-ios-appstore.sh      # Archive + upload signed .ipa to App Store Connect / TestFlight
@@ -46,6 +47,7 @@ iron-routine/
     │   ├── _lib/                    # db.ts, migrations.ts (v001-v003), apns.ts (HTTP/2 APNs), cloudStore.ts, socialStore.ts
     │   ├── cloud/                   # auth.ts (Apple JWKS + Clerk JWKS), sync.ts (encrypted backups + ?meta=1 + 409)
     │   ├── social/index.ts          # Friends, QR/instant invites, E2EE messages, cheers, activities, block/report
+    │   ├── releases.ts              # Live App Store + GitHub Releases feed (`GET /api/releases`, 5m CDN cache)
     │   ├── health.ts                # Production readiness & DB schema version check (`GET /api/health`)
     │   └── alexa.ts                 # Optional Alexa skill webhook (public opt-in profiles only)
     └── src/pages/                   # Home, Features, Analytics, Install, MobileAuth, Invite, Privacy, Terms, Support
