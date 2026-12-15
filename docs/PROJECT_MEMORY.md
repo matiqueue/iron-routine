@@ -2,7 +2,7 @@
 
 > **Purpose:** This document is the canonical living memory of **Iron Routine**. Every AI coding agent (ChatGPT/Codex, Claude, Gemini/Antigravity) and contributor MUST read this before making architectural decisions and MUST update it whenever product goals, features, security invariants, schemas, or store configurations change.
 >
-> **Last synchronized:** 2026-12-06 (`v3.2.0`, iOS build `8`, Android `versionCode 7`; `v3.1.1` live `READY_FOR_SALE` on iOS App Store)
+> **Last synchronized:** 2026-12-15 (`v3.3.0`, iOS build `9`, Android `versionCode 8`; `v3.2.0` live `READY_FOR_SALE` on App Store in 174 territories including EU/Poland after DSA compliance)
 
 ---
 
@@ -29,7 +29,7 @@
 | **Google Play Account** | `matiqueue@gmail.com` | Signed `.aab` via `plugins/withAndroidReleaseSigning.js` + GitHub Actions |
 | **Production Website & API** | `https://iron-routine-app.vercel.app` | Deployed automatically from GitHub `main` (`website/` root) |
 | **Legal & Support URLs** | `/privacy`, `/terms`, `/support` | Bilingual PL/EN; linked in Settings & both App Stores |
-| **Cloud Database** | Neon PostgreSQL (`iron-routine-prod-db`) | Versioned schema migrations (`v001`–`v003`) in `website/api/_lib/migrations.ts` + CLI `scripts/db-migrate.mjs` |
+| **Cloud Databases** | Neon PostgreSQL: `iron-routine-prod-db` (`production` ONLY) & `iron-routine-dev-db` (`preview`/`development` ONLY) | Versioned transactional migrations (`v001`–`v003`) in `website/api/_lib/migrations.ts` + CLI `scripts/db-migrate.mjs` |
 | **Identity Provider** | Clerk + Native Apple JWKS | `website/api/cloud/auth.ts` |
 | **Local Key Vault (Mac)** | `~/Documents/Text Vaults/IronRoutine-Keys/` | Stores Android `.p12` keystore & Apple `.p8` API key (**NEVER commit to Git**) |
 

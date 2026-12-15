@@ -39,6 +39,7 @@ import { HoldToStartButton } from '../components/HoldToStartButton';
 import { BottomSheetScrollView, InteractiveBottomSheet } from '../components/InteractiveBottomSheet';
 import { MinimalistBackdrop } from '../components/MinimalistBackdrop';
 import { RestDayView } from '../components/RestDayView';
+import { AppGuideModal } from '../components/guide/AppGuideModal';
 
 interface TodayScreenProps {
   activeProfile: UserProfile;
@@ -121,6 +122,7 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
 
   const { width: screenWidth } = useWindowDimensions();
   const [showQueueSheet, setShowQueueSheet] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
 
   const workoutDaysInSequence = useMemo(
     () =>
@@ -326,8 +328,26 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
           </Text>
         </View>
 
-        {/* Right Actions: Glassmorphic Theme Toggle + Active Plan Switcher Pill */}
+        {/* Right Actions: Interactive Guide + Theme Toggle + Active Plan Switcher Pill */}
         <View style={styles.headerActions}>
+          <TouchableOpacity
+            style={[
+              styles.actionIconBtn,
+              {
+                backgroundColor: glassSurfaceBg,
+                borderColor: glassSurfaceBorder,
+              },
+            ]}
+            onPress={() => {
+              triggerSelectionHaptic();
+              setShowGuideModal(true);
+            }}
+            activeOpacity={0.7}
+            accessibilityLabel={t('guideBtnTitle')}
+          >
+            <Ionicons name="help-circle-outline" size={18} color={theme.text} />
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={[
               styles.actionIconBtn,
@@ -919,6 +939,8 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
       </SmartScrollView>
 
       {/* Clean On-Demand Workout Queue Sheet (opened by tapping 2/4 ▾ inside Hero Card) */}
+      <AppGuideModal visible={showGuideModal} onClose={() => setShowGuideModal(false)} />
+
       {showQueueSheet && (
         <InteractiveBottomSheet
           visible={true}

@@ -87,6 +87,9 @@ import {
   ensureE2eeKeyRegistered,
   unregisterPushTokenInCloud,
 } from '../services/social';
+import { openStoreReviewManually } from '../services/storeReview';
+import { APP_ENV } from '../config/env';
+import { AppGuideModal } from '../components/guide/AppGuideModal';
 import {
   clearE2eeMemoryCaches,
   formatPublicKeyFingerprint,
@@ -183,6 +186,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [importJsonText, setImportJsonText] = useState('');
   const [isBusyIO, setIsBusyIO] = useState(false);
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
   const [avatarPickerAllowSkip, setAvatarPickerAllowSkip] = useState(false);
   const [pendingCloudAvatarUrl, setPendingCloudAvatarUrl] = useState<string | null>(null);
 
@@ -2090,7 +2094,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </View>
 
         {/* =========================================================
-            SECTION 6B: PRIVACY, TERMS & SUPPORT (APP STORE REQUIRED)
+            SECTION 6B: GUIDE, RATING, PRIVACY, TERMS & SUPPORT
            ========================================================= */}
         <View style={[styles.openSection, { borderBottomColor: theme.hairline }]}>
           <View style={styles.sectionHeaderRow}>
@@ -2102,7 +2106,54 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {t('legalSectionHeading')}
               </Text>
             </View>
+            {APP_ENV === 'development' && (
+              <View style={[styles.statusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)' }]}>
+                <Text style={[styles.statusBadgeText, { color: '#F59E0B' }]}>
+                  {t('envBadgeDev')}
+                </Text>
+              </View>
+            )}
           </View>
+
+          <TouchableOpacity
+            style={[styles.openActionLine, { borderBottomColor: theme.hairline }]}
+            onPress={() => {
+              triggerSelectionHaptic();
+              setShowGuideModal(true);
+            }}
+            activeOpacity={0.75}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <Ionicons name="book-outline" size={17} color="#10B981" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>{t('guideBtnTitle')}</Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 1 }]}>
+                  {t('guideBtnSub')}
+                </Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.openActionLine, { borderBottomColor: theme.hairline }]}
+            onPress={() => {
+              triggerSelectionHaptic();
+              void openStoreReviewManually();
+            }}
+            activeOpacity={0.75}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <Ionicons name="star-outline" size={17} color="#F59E0B" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>{t('rateAppBtnTitle')}</Text>
+                <Text style={[styles.rowSub, { color: theme.textSecondary, marginTop: 1 }]}>
+                  {t('rateAppBtnSub')}
+                </Text>
+              </View>
+            </View>
+            <Ionicons name="open-outline" size={15} color={theme.textMuted} />
+          </TouchableOpacity>
 
           {[
             {
@@ -2282,6 +2333,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </TouchableOpacity>
         </BottomSheetScrollView>
       </InteractiveBottomSheet>
+
+      <AppGuideModal visible={showGuideModal} onClose={() => setShowGuideModal(false)} />
 
       <AvatarPickerSheet
         visible={showAvatarPicker}

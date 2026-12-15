@@ -1,6 +1,6 @@
 {
   "name": "iron-routine",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "main": "index.ts",
   "dependencies": {
     "@expo/metro-runtime": "~58.0.17",
@@ -24,6 +24,7 @@
     "expo-notifications": "~58.1.9",
     "expo-secure-store": "~58.0.3",
     "expo-status-bar": "~58.0.5",
+    "expo-store-review": "~58.0.3",
     "expo-web-browser": "~58.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -57,7 +58,9 @@
     "db:migrate": "node scripts/db-migrate.mjs up",
     "version:patch": "node scripts/bump-version.mjs patch",
     "version:minor": "node scripts/bump-version.mjs minor",
-    "version:major": "node scripts/bump-version.mjs major"
+    "version:major": "node scripts/bump-version.mjs major",
+    "release:patch": "node scripts/release.mjs patch",
+    "release:minor": "node scripts/release.mjs minor"
   },
   "private": true
 }

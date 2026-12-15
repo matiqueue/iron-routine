@@ -124,6 +124,8 @@ PODS:
     - ExpoModulesCore
   - ExpoStatusBar (58.0.5):
     - ExpoModulesCore
+  - ExpoStoreReview (58.0.3):
+    - ExpoModulesCore
   - ExpoWebBrowser (58.1.0):
     - ExpoModulesCore
   - fast_float (8.0.0):
@@ -2091,6 +2093,7 @@ DEPENDENCIES:
   - ExpoNotifications (from `../node_modules/expo-notifications/ios`)
   - ExpoSecureStore (from `../node_modules/expo-secure-store/ios`)
   - ExpoStatusBar (from `../node_modules/expo-status-bar/ios`)
+  - ExpoStoreReview (from `../node_modules/expo-store-review/ios`)
   - ExpoWebBrowser (from `../node_modules/expo-web-browser/ios`)
   - fast_float (from `build/rndeps-facades/fast_float`)
   - FBLazyVector (from `build/rncore-facades/FBLazyVector`)
@@ -2238,6 +2241,8 @@ EXTERNAL SOURCES:
     :path: "../node_modules/expo-secure-store/ios"
   ExpoStatusBar:
     :path: "../node_modules/expo-status-bar/ios"
+  ExpoStoreReview:
+    :path: "../node_modules/expo-store-review/ios"
   ExpoWebBrowser:
     :path: "../node_modules/expo-web-browser/ios"
   fast_float:
@@ -2448,6 +2453,7 @@ SPEC CHECKSUMS:
   ExpoNotifications: fa890b1d743fd72ca15c52ac9f9f23c76860e228
   ExpoSecureStore: 76bccb307911bd866852e6161dda9b1e8e281b99
   ExpoStatusBar: 38eff05a54229c9a388cb56cef29117b8dc77eb1
+  ExpoStoreReview: 70299dc7a36228eb985a8bbd3f65307a8a519c31
   ExpoWebBrowser: f70b404ac8e3a522e0757cb2b64b175e01cc47c5
   fast_float: 7c925d1cebf8328d4018d061f49377e9f887e3b4
   FBLazyVector: 07cb4c5b92110c132f2bb73b908e87f35cbe0a19

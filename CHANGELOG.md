@@ -11,6 +11,17 @@ Use `npm run version:patch`, `npm run version:minor`, or `npm run version:major`
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-15
+
+### Environments, Automation & Live Website Releases
+- **Dedicated Production vs Development Databases:** Provisioned isolated Neon PostgreSQL **`iron-routine-dev-db`** for Vercel `preview` / `development` (`dev` branch -> `https://iron-routine-git-dev-monorise-projects.vercel.app`) and restricted **`iron-routine-prod-db`** strictly to `production` (`main` branch -> `https://iron-routine-app.vercel.app`). Added centralized `src/config/env.ts` so Release/App Store builds always target production while `__DEV__` builds safely target the dev environment.
+- **Dynamic Live Releases API (`/api/releases`):** Website now automatically syncs latest App Store version & GitHub Releases Android `.APK` link, size, and changelog without manual edits.
+- **1-Command Release Orchestrator (`scripts/release.mjs`):** Added `npm run release:patch` / `release:minor` automating verification gates, atomic SemVer bump, `dev -> main` merge, tag push (auto-triggering Vercel Production + Android `.APK`/`.AAB` GitHub Release), and iOS App Store archive/upload.
+
+### In-App Guide & Store Ratings
+- **Interactive 6-Chapter In-App Guide (`AppGuideModal`):** Added swipeable 120 FPS guide accessible from Today header (`?`) and Settings across all 5 languages (`pl`, `en`, `de`, `fr`, `es`).
+- **Native Store Review System (`expo-store-review` + `src/services/storeReview.ts`):** Added milestone-gated native iOS/Android rating prompt (after 3+ workouts or a new PR after 2+ workouts, 90-day cooldown, max 2/year) plus manual **Rate Iron Routine** action in Settings.
+
 ## [3.2.0] - 2026-12-06
 
 ### Production Hardening, Sync & Database Migrations

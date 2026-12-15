@@ -1,4 +1,5 @@
 import * as Linking from 'expo-linking';
+import { ALEXA_API_URL } from '../config/env';
 
 export type VoiceCommandType =
   | 'start_workout'
@@ -28,7 +29,7 @@ export const VOICE_DEEP_LINKS = {
   syncCalendar: 'ironroutine://sync-calendar',
 } as const;
 
-export const ALEXA_ENDPOINT_URL = 'https://iron-routine-app.vercel.app/api/alexa';
+export const ALEXA_ENDPOINT_URL = ALEXA_API_URL;
 
 export function parseVoiceDeepLink(rawUrl: string | null | undefined): ParsedVoiceCommand | null {
   if (!rawUrl) return null;

@@ -13,7 +13,8 @@ import { UserProfile } from '../types/workout';
 import { getCurrentAppLanguage } from './settings';
 import { translateText } from '../i18n/translations';
 
-const CLOUD_API_BASE = 'https://iron-routine-app.vercel.app/api/cloud';
+import { CLOUD_API_BASE } from '../config/env';
+
 const CLOUD_SESSION_KEY = '@iron_routine:cloud_session_v2';
 const CLOUD_DIRTY_KEY = '@iron_routine:cloud_dirty_v1';
 const APPLE_ICLOUD_ID_KEY = '@iron_routine:apple_icloud_identity_v1';

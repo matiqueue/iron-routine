@@ -24,6 +24,7 @@ export default {
         JSON.stringify({
           ok: true,
           service: 'iron-routine-api',
+          env: process.env.VERCEL_ENV || 'development',
           db: 'ok',
           schemaVersion,
           latestSchemaVersion: LATEST_MIGRATION_VERSION,

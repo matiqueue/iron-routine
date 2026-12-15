@@ -30,11 +30,13 @@ import {
 } from '../data/websiteContent';
 import { useRouter } from '../utils/router';
 import { Reveal } from '../components/Reveal';
+import { useLiveReleases } from '../hooks/useLiveReleases';
 
 type DownloadChannel = 'official' | 'dev';
 
 export function InstallPage() {
   const { platformHint } = useRouter();
+  const liveReleases = useLiveReleases();
   const [channel, setChannel] = useState<DownloadChannel>('official');
   const [devPlatform, setDevPlatform] = useState<PlatformTab>(platformHint);
   const [copiedAll, setCopiedAll] = useState(false);
@@ -64,7 +66,7 @@ export function InstallPage() {
           <div className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-end">
             <div className="max-w-2xl">
               <div className="font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-zinc-400">
-                POBIERANIE • IRON ROUTINE {APP_VERSION}
+                POBIERANIE • IRON ROUTINE {liveReleases.appStoreVersion || APP_VERSION}
               </div>
               <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-white sm:text-5xl">
                 Pobierz Iron Routine oficjalnie ze sklepu lub jako deweloper.
@@ -137,7 +139,7 @@ export function InstallPage() {
                         </div>
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                          DOSTĘPNE W APP STORE
+                          APP STORE • {liveReleases.appStoreVersion}
                         </span>
                       </div>
 
@@ -324,16 +326,22 @@ export function InstallPage() {
                         </div>
                         <div className="flex flex-wrap gap-3">
                           <a
-                            href={APK_DOWNLOAD_URL}
+                            href={liveReleases.latestApkUrl || APK_DOWNLOAD_URL}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex h-11 items-center gap-2 rounded-xl bg-white px-5 text-xs font-bold text-black transition-all hover:bg-zinc-200 active:scale-[0.98]"
                           >
                             <Download className="h-4 w-4" aria-hidden="true" />
-                            <span>Pobierz IronRoutine.apk</span>
+                            <span>
+                              Pobierz {liveReleases.latestApkVersion} (.apk
+                              {liveReleases.latestApkSizeMb
+                                ? ` · ${liveReleases.latestApkSizeMb} MB`
+                                : ''}
+                              )
+                            </span>
                           </a>
                           <a
-                            href={RELEASES_URL}
+                            href={liveReleases.latestReleaseUrl || RELEASES_URL}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex h-11 items-center rounded-xl border border-hairline bg-elevated px-4 text-xs font-semibold text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
@@ -476,6 +484,73 @@ export function InstallPage() {
                       </div>
                     </div>
                   )}
+                </div>
+              </div>
+            </Reveal>
+          )}
+
+          {/* LIVE RECENT RELEASES FEED (AUTOMATICALLY SYNCED FROM GITHUB RELEASES) */}
+          {liveReleases.recentReleases.length > 0 && (
+            <Reveal>
+              <div className="mt-10 rounded-[28px] border border-hairline bg-surface/50 p-6 sm:p-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-5">
+                  <div>
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-400">
+                      LIVE SYNC • GITHUB RELEASES & APP STORE
+                    </div>
+                    <h2 className="mt-1 font-display text-xl font-bold text-white">
+                      Ostatnie wydania Iron Routine
+                    </h2>
+                  </div>
+                  <a
+                    href={RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-hairline bg-black px-3.5 py-2 text-xs font-semibold text-zinc-300 transition-colors hover:border-zinc-500 hover:text-white"
+                  >
+                    <span>Pełna historia wydań</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                </div>
+
+                <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+                  {liveReleases.recentReleases.slice(0, 3).map((rel, idx) => (
+                    <a
+                      key={rel.tag}
+                      href={rel.releaseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="group flex flex-col justify-between rounded-2xl border border-hairline bg-black p-5 transition-colors hover:border-zinc-600"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-sm font-extrabold text-white">
+                            {rel.tag}
+                          </span>
+                          {idx === 0 && (
+                            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                              LATEST
+                            </span>
+                          )}
+                        </div>
+                        {rel.publishedAt && (
+                          <div className="mt-1 font-mono text-[11px] text-zinc-500">
+                            {new Date(rel.publishedAt).toLocaleDateString('pl-PL')}
+                          </div>
+                        )}
+                        <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-zinc-400">
+                          {rel.notes
+                            .replace(/^#+\s*/gm, '')
+                            .replace(/\*\*/g, '')
+                            .slice(0, 180) || 'Aktualizacja stabilności i nowych funkcji.'}
+                        </p>
+                      </div>
+                      <div className="mt-4 inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-zinc-300 group-hover:text-white">
+                        <span>Zobacz szczegóły</span>
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      </div>
+                    </a>
+                  ))}
                 </div>
               </div>
             </Reveal>

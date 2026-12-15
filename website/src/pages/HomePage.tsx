@@ -24,6 +24,7 @@ import { RouteLink } from '../utils/router';
 import { DayBannerVector } from '../components/DayBannerVector';
 import { PlateMark } from '../components/PlateMark';
 import { Reveal } from '../components/Reveal';
+import { useLiveReleases } from '../hooks/useLiveReleases';
 
 const ISLAND_MODES = [
   { tag: 'SERIA 2 Z 4', detail: 'Pec Deck • 134 kg', right: '00:48' },
@@ -32,6 +33,7 @@ const ISLAND_MODES = [
 ] as const;
 
 export function HomePage() {
+  const liveReleases = useLiveReleases();
   const [selectedTag, setSelectedTag] = useState<DayArtTag>('fbw');
   const [islandIdx, setIslandIdx] = useState(0);
 
@@ -117,7 +119,7 @@ export function HomePage() {
               <div className="inline-flex items-center gap-2.5 rounded-full border border-hairline bg-surface/90 px-3.5 py-1.5 backdrop-blur">
                 <PlateMark size={16} mono={false} />
                 <span className="font-mono text-[11px] font-bold tracking-[0.14em] text-white">
-                  IRON ROUTINE {APP_VERSION}
+                  IRON ROUTINE {liveReleases.appStoreVersion || APP_VERSION}
                 </span>
                 <span className="h-1 w-1 rounded-full bg-zinc-600" />
                 <span className="font-mono text-[11px] text-zinc-400">NEON POSTGRESQL • E2EE CHAT • 5 JĘZYKÓW</span>
